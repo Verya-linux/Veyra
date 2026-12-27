@@ -32,8 +32,6 @@ and the Rust implementation through Phase 6 are in this repository:
 - `tools/veyra-repo-build` — repository builder
 - `tools/veyra-inspect` — package and repository inspector
 - `examples/hello-world` — minimal example application
-- `examples/platform-runtime` — minimal example Runtime
-- `examples/editor`, `examples/media-player`, `examples/notes` — example applications
 
 Sandbox execution uses Bubblewrap with namespaces, Seccomp, Landlock, cgroups v2,
 and xdg-desktop-portal when available. The host is inspected at execution time and
@@ -50,54 +48,67 @@ cargo test
 
 ### Quick start
 
-```
-cargo run -p veyra-build -- examples/hello-world --output hello-world.vapp
-cargo run -p veyr -- convert hello-world.vapp --to installable --output hello-world.vapply
-cargo run -p veyr -- install hello-world.vapply --allow-unsigned
-cargo run -p veyr -- list
-cargo run -p veyr -- verify org.example.HelloWorld
-cargo run -p veyr -- run org.example.HelloWorld
-cargo run -p veyr -- remove org.example.HelloWorld
-```
-
-Runtime bundle example:
+Build the bundled example with `veyra-build`:
 
 ```
-cargo run -p veyra-runtime-build -- examples/platform-runtime --output platform-1.0.vrt
-cargo run -p veyr -- runtime install platform-1.0.vrt
-cargo run -p veyr -- runtime list
-cargo run -p veyr -- runtime info org.veyra.Platform
-cargo run -p veyr -- runtime verify org.veyra.Platform 1.0
-cargo run -p veyr -- runtime remove org.veyra.Platform 1.0
+cargo run -p veyra-build -- examples/hello-world --kind installable --output hello-world.vapply
 ```
 
-Repository example:
+Or build your own project with [Veyra-Builder](https://github.com/Verya-linux/Veyra-Builder):
 
 ```
-cargo run -p veyra-repo-build -- --output ./repo --name local --repo-type local hello-world.vapply
-cargo run -p veyr -- repo add ./repo --yes
-cargo run -p veyr -- repo list
-cargo run -p veyr -- repo refresh
-cargo run -p veyr -- search hello
-cargo run -p veyr -- install org.example.HelloWorld
-cargo run -p veyr -- update org.example.HelloWorld
-cargo run -p veyr -- upgrade
-cargo run -p veyr -- repo remove local
+veyra-builder init ./my-app --id org.example.MyApp --name "My App" --entrypoint bin/my-app
+veyra-builder build ./my-app --kind installable --output my-app.vapply
 ```
 
-Official repository (LAN):
+Then install, verify, run, and remove it:
 
 ```
-cargo run -p veyr -- repo add http://192.168.1.16:8081 --yes
-cargo run -p veyr -- search editor
-cargo run -p veyr -- install org.example.Editor
+veyr install hello-world.vapply --allow-unsigned
+veyr list
+veyr verify org.example.HelloWorld
+veyr run org.example.HelloWorld
+veyr remove org.example.HelloWorld
+```
+
+Runtime bundle:
+
+```
+veyra-runtime-build ./runtime-dir --output platform-1.0.vrt
+veyr runtime install platform-1.0.vrt
+veyr runtime list
+veyr runtime info org.veyra.Platform
+veyr runtime verify org.veyra.Platform 1.0
+veyr runtime remove org.veyra.Platform 1.0
+```
+
+Repository:
+
+```
+veyra-repo-build --output ./repo --name local --repo-type local my-app.vapply
+veyr repo add ./repo --yes
+veyr repo list
+veyr repo refresh
+veyr search my-app
+veyr install org.example.MyApp
+veyr update org.example.MyApp
+veyr upgrade
+veyr repo remove local
+```
+
+Official repository:
+
+```
+veyr repo add https://veyra-repo.studio-nosa.live --yes
+veyr search editor
+veyr install org.example.Editor
 ```
 
 Inspect a package or repository:
 
 ```
-cargo run -p veyra-inspect -- package hello-world.vapply
-cargo run -p veyra-inspect -- repo ./repo
+veyra-inspect package my-app.vapply
+veyra-inspect repo ./repo
 ```
 
 ---
@@ -107,7 +118,8 @@ cargo run -p veyra-inspect -- repo ./repo
 | Repository | Role |
 |---|---|
 | **Veyra** (this repository) | Specification, CLI, Runtime, execution engine |
-| [Veyra-Repository](https://github.com/Verya-linux/Veyra-Repository) | Official repository server, website, publishing tools (planned) |
+| [Veyra-Builder](https://github.com/Verya-linux/Veyra-Builder) | Build tool for Veyra packages (`veyra.toml` projects) |
+| [Veyra-Repository](https://github.com/Verya-linux/Veyra-Repository) | Official repository server, website, submission system |
 
 The official repository system is developed separately and conforms to the
 specifications in this repository.
@@ -218,11 +230,7 @@ veyra/
 ├── tests/
 │   └── integration/       # end-to-end tests
 └── examples/
-    ├── hello-world/
-    ├── platform-runtime/
-    ├── editor/
-    ├── media-player/
-    └── notes/
+    └── hello-world/       # minimal example application
 ```
 
 ---
@@ -233,9 +241,9 @@ veyra/
 |---|---|---|
 | 1 | Specification v0.1 | Done |
 | 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) | Done |
-| 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | In progress |
+| 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | Done |
 | 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | In progress |
-| 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | In progress |
+| 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | Done |
 | 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | In progress |
 
 **MVP completion criteria:**

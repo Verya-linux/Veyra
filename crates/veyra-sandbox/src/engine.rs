@@ -11,9 +11,13 @@ use veyra_manifest::{ApplicationManifest, ExecutionMode};
 
 use crate::capabilities::{CapabilityReport, Mechanism, MechanismState, SecurityState};
 use crate::profile::{IsolationProfile, PortableProfile};
+use crate::seccomp::SeccompFilter;
 
 /// Runtime module directories exposed at their standard root paths.
 const RUNTIME_ROOT_DIRS: &[&str] = &["bin", "sbin", "lib", "lib64", "usr", "etc", "share"];
+
+/// File descriptor number used to pass the seccomp filter to bubblewrap.
+const SECCOMP_FD: i32 = 100;
 
 /// A request to execute an application.
 #[derive(Debug, Clone)]
@@ -39,6 +43,8 @@ pub struct ExecutionPlan {
     pub security_state: SecurityState,
     pub warnings: Vec<String>,
     pub sandboxed: bool,
+    /// Seccomp BPF program to apply, if any.
+    pub seccomp: Option<Vec<u8>>,
 }
 
 /// The result of running an application.
@@ -205,6 +211,18 @@ impl SandboxEngine {
             }
         }
 
+        // Seccomp: pass a BPF filter to bubblewrap when the host supports it.
+        // This must be added before the `--` separator so bwrap parses it as
+        // an option rather than as an argument to the application.
+        let seccomp = if request.host.state.is_available(Mechanism::Seccomp) {
+            let filter = SeccompFilter::default_filter();
+            args.push("--seccomp".to_string());
+            args.push(SECCOMP_FD.to_string());
+            Some(filter.bytes().to_vec())
+        } else {
+            None
+        };
+
         args.push("--chdir".to_string());
         args.push("/app".to_string());
         args.push("--".to_string());
@@ -226,6 +244,7 @@ impl SandboxEngine {
             security_state,
             warnings: warnings.clone(),
             sandboxed: true,
+            seccomp,
         })
     }
 
@@ -284,6 +303,16 @@ impl SandboxEngine {
             args.push("/proc".to_string());
             args.push("--dev".to_string());
             args.push("/dev".to_string());
+
+            let seccomp = if request.host.state.is_available(Mechanism::Seccomp) {
+                let filter = SeccompFilter::default_filter();
+                args.push("--seccomp".to_string());
+                args.push(SECCOMP_FD.to_string());
+                Some(filter.bytes().to_vec())
+            } else {
+                None
+            };
+
             args.push("--chdir".to_string());
             args.push("/app".to_string());
             args.push("--".to_string());
@@ -303,6 +332,7 @@ impl SandboxEngine {
                 security_state,
                 warnings: warnings.clone(),
                 sandboxed: true,
+                seccomp,
             });
         }
 
@@ -331,19 +361,37 @@ impl SandboxEngine {
             security_state,
             warnings: warnings.clone(),
             sandboxed: false,
+            seccomp: None,
         })
     }
 
     /// Execute the request and return the exit status.
     pub fn execute(&self, request: &ExecutionRequest) -> Result<ExecutionResult> {
         let plan = self.plan(request)?;
-        let mut command = build_command(&plan);
+        #[cfg(target_os = "linux")]
+        let seccomp_fd = plan.seccomp.as_ref().and_then(|f| seccomp_memfd(f));
+        let mut command = build_command_with_seccomp(&plan, {
+            #[cfg(target_os = "linux")]
+            {
+                seccomp_fd
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                None
+            }
+        });
         let status = command.status().map_err(|e| {
             VeyraError::HostIntegrationError(format!(
                 "failed to execute {}: {e}",
                 plan.program.display()
             ))
         })?;
+        #[cfg(target_os = "linux")]
+        if let Some(fd) = seccomp_fd {
+            unsafe {
+                libc::close(fd);
+            }
+        }
         Ok(ExecutionResult {
             status,
             security_state: plan.security_state,
@@ -354,12 +402,55 @@ impl SandboxEngine {
 
 /// Build a `std::process::Command` from an execution plan.
 pub fn build_command(plan: &ExecutionPlan) -> Command {
+    build_command_with_seccomp(plan, None)
+}
+
+/// Build a command, optionally wiring a seccomp filter fd to `SECCOMP_FD`.
+pub fn build_command_with_seccomp(plan: &ExecutionPlan, seccomp_fd: Option<i32>) -> Command {
     let mut command = Command::new(&plan.program);
     command.args(&plan.args);
     for (k, v) in &plan.env {
         command.env(k, v);
     }
+    #[cfg(target_os = "linux")]
+    if let Some(fd) = seccomp_fd {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            command.pre_exec(move || {
+                if libc::dup2(fd, SECCOMP_FD) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                let flags = libc::fcntl(SECCOMP_FD, libc::F_GETFD);
+                if flags >= 0 {
+                    libc::fcntl(SECCOMP_FD, libc::F_SETFD, flags & !libc::FD_CLOEXEC);
+                }
+                Ok(())
+            });
+        }
+    }
+    let _ = seccomp_fd;
     command
+}
+
+/// Create a memfd containing the seccomp filter and return its raw fd.
+#[cfg(target_os = "linux")]
+fn seccomp_memfd(filter: &[u8]) -> Option<i32> {
+    use std::io::{Seek, Write};
+    use std::os::unix::io::{FromRawFd, IntoRawFd};
+
+    let name = std::ffi::CString::new("veyra-seccomp").ok()?;
+    let fd = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if fd < 0 {
+        return None;
+    }
+    let mut file = unsafe { std::fs::File::from_raw_fd(fd) };
+    if file.write_all(filter).is_err() {
+        return None;
+    }
+    if file.seek(std::io::SeekFrom::Start(0)).is_err() {
+        return None;
+    }
+    Some(file.into_raw_fd())
 }
 
 /// Compute the security state that will actually be applied.
@@ -374,6 +465,14 @@ pub fn effective_state(
         ExecutionMode::Sandbox => {
             if host.linux && host.bubblewrap && host.state.is_available(Mechanism::Namespaces) {
                 state.set(Mechanism::Namespaces, MechanismState::Available);
+            }
+            // Seccomp is applied via bubblewrap --seccomp when the host supports it.
+            if host.linux
+                && host.bubblewrap
+                && host.state.is_available(Mechanism::Seccomp)
+                && state.is_available(Mechanism::Namespaces)
+            {
+                state.set(Mechanism::Seccomp, MechanismState::Available);
             }
             if host.state.is_available(Mechanism::Portal) {
                 state.set(Mechanism::Portal, MechanismState::Available);

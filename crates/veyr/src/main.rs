@@ -104,6 +104,28 @@ enum Commands {
     Update { id: String },
     /// Update all installed applications from their repositories.
     Upgrade,
+    /// Permission management.
+    Permission {
+        #[command(subcommand)]
+        command: PermissionCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum PermissionCommands {
+    /// Show the permissions of an installed application or package file.
+    List { target: String },
+    /// Set a permission state for an installed application.
+    Set {
+        /// Application ID.
+        id: String,
+        /// Permission identifier, for example `network.internet`.
+        permission: String,
+        /// State: allow, deny, or ask.
+        state: String,
+    },
+    /// List built-in permission profiles.
+    Profiles,
 }
 
 #[derive(Subcommand)]
@@ -193,6 +215,7 @@ fn run(cli: Cli, scope: Scope) -> Result<()> {
         Commands::Search { query } => cmd_search(scope, &query),
         Commands::Update { id } => cmd_update(scope, &id),
         Commands::Upgrade => cmd_upgrade(scope),
+        Commands::Permission { command } => cmd_permission(scope, command),
     }
 }
 
@@ -451,6 +474,12 @@ fn cmd_info(scope: Scope, target: &str) -> Result<()> {
         );
         println!("layers:        {}", package.descriptor.layers.len());
         println!("signatures:    {}", package.signatures.len());
+        if let Some(perms) = &package.manifest.permissions {
+            println!("permissions:");
+            for line in veyra_security::describe_permissions(perms) {
+                println!("  {:<8} {} [{}]", line.state, line.description, line.id);
+            }
+        }
         return Ok(());
     }
     let app = InstalledApp::new(scope);
@@ -470,6 +499,19 @@ fn cmd_info(scope: Scope, target: &str) -> Result<()> {
         "security:      {} (host)",
         host.state.derived_label()
     );
+    let manifest_path = deployment.dir.join("application.json");
+    if manifest_path.is_file() {
+        if let Ok(bytes) = std::fs::read(&manifest_path) {
+            if let Ok(manifest) = ApplicationManifest::from_json(&bytes) {
+                if let Some(perms) = &manifest.permissions {
+                    println!("permissions:");
+                    for line in veyra_security::describe_permissions(perms) {
+                        println!("  {:<8} {} [{}]", line.state, line.description, line.id);
+                    }
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -758,5 +800,123 @@ fn cmd_upgrade(scope: Scope) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+fn cmd_permission(scope: Scope, command: PermissionCommands) -> Result<()> {
+    match command {
+        PermissionCommands::List { target } => {
+            let path = Path::new(&target);
+            let perms = if path.is_file() {
+                let package = Package::open(path)?;
+                package.manifest.permissions.clone().unwrap_or_else(default_permissions)
+            } else {
+                let app = InstalledApp::new(scope);
+                let deployment = app.current_deployment(&target)?;
+                let manifest_path = deployment.dir.join("application.json");
+                let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| VeyraError::Io {
+                    path: manifest_path.clone(),
+                    source: e,
+                })?;
+                let manifest = ApplicationManifest::from_json(&manifest_bytes)?;
+                manifest.permissions.clone().unwrap_or_else(default_permissions)
+            };
+            for line in veyra_security::describe_permissions(&perms) {
+                println!("{:<10} {} [{}]", line.state, line.description, line.id);
+            }
+            Ok(())
+        }
+        PermissionCommands::Set {
+            id,
+            permission,
+            state,
+        } => {
+            let new_state = match state.as_str() {
+                "allow" => veyra_manifest::permissions::PermissionState::Allow,
+                "deny" => veyra_manifest::permissions::PermissionState::Deny,
+                "ask" => veyra_manifest::permissions::PermissionState::Ask,
+                other => {
+                    return Err(VeyraError::Validation(format!(
+                        "unknown permission state '{other}'; expected allow, deny, or ask"
+                    )))
+                }
+            };
+            let app = InstalledApp::new(scope);
+            let deployment = app.current_deployment(&id)?;
+            let manifest_path = deployment.dir.join("application.json");
+            let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| VeyraError::Io {
+                path: manifest_path.clone(),
+                source: e,
+            })?;
+            let mut manifest = ApplicationManifest::from_json(&manifest_bytes)?;
+            let perms = manifest.permissions.get_or_insert_with(default_permissions);
+            apply_permission_state(perms, &permission, new_state)?;
+            let json = manifest.to_json_pretty()?;
+            std::fs::write(&manifest_path, json).map_err(|e| VeyraError::Io {
+                path: manifest_path.clone(),
+                source: e,
+            })?;
+            println!("set {permission} = {state} for {id}");
+            Ok(())
+        }
+        PermissionCommands::Profiles => {
+            let profiles = veyra_security::builtin_profiles();
+            for (name, profile) in profiles {
+                println!("{name}");
+                if let Some(net) = &profile.permissions.network {
+                    if let Some(internet) = net.internet {
+                        println!("  network.internet: {:?}", internet);
+                    }
+                    if let Some(local) = net.local_network {
+                        println!("  network.local_network: {:?}", local);
+                    }
+                }
+                if let Some(display) = &profile.permissions.display {
+                    if let Some(wayland) = display.wayland {
+                        println!("  display.wayland: {:?}", wayland);
+                    }
+                    if let Some(x11) = display.x11 {
+                        println!("  display.x11: {:?}", x11);
+                    }
+                }
+            }
+            Ok(())
+        }
+    }
+}
+
+fn apply_permission_state(
+    perms: &mut Permissions,
+    permission: &str,
+    state: veyra_manifest::permissions::PermissionState,
+) -> Result<()> {
+    use veyra_manifest::permissions::PermissionState;
+    match permission {
+        "network.internet" => perms.network.internet = state,
+        "network.local_network" => perms.network.local_network = state,
+        "display.wayland" => perms.display.wayland = state,
+        "display.x11" => perms.display.x11 = state,
+        "devices.camera" => perms.devices.camera = state,
+        "devices.usb" => perms.devices.usb = state,
+        "devices.gpu" => perms.devices.gpu = state,
+        "audio.playback" => {
+            perms.audio.get_or_insert_with(Default::default).playback = state;
+        }
+        "audio.recording" => {
+            perms.audio.get_or_insert_with(Default::default).recording = state;
+        }
+        "process.limited_process" => {
+            perms
+                .process
+                .get_or_insert_with(Default::default)
+                .limited_process = state;
+        }
+        other => {
+            return Err(VeyraError::Validation(format!(
+                "unknown permission '{other}'"
+            )))
+        }
+    }
+    let _ = PermissionState::Deny;
     Ok(())
 }
