@@ -22,6 +22,8 @@ pub struct RuntimeBundle {
     pub descriptor: RuntimeDescriptor,
     /// module name -> (relative path -> bytes)
     pub modules: BTreeMap<String, BTreeMap<String, Vec<u8>>>,
+    /// module name -> (relative path -> unix mode)
+    pub modes: BTreeMap<String, BTreeMap<String, u32>>,
 }
 
 impl RuntimeBundle {
@@ -35,6 +37,7 @@ impl RuntimeBundle {
         let descriptor = RuntimeDescriptor::from_json(&descriptor_bytes)?;
 
         let mut modules: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
+        let mut modes: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
         let modules_dir = dir.join("modules");
         if modules_dir.is_dir() {
             for entry in std::fs::read_dir(&modules_dir).map_err(|source| VeyraError::Io {
@@ -47,8 +50,10 @@ impl RuntimeBundle {
                 }
                 let module_name = entry.file_name().to_string_lossy().to_string();
                 let mut files = BTreeMap::new();
-                collect_files(&entry.path(), &entry.path(), &mut files)?;
-                modules.insert(module_name, files);
+                let mut module_modes = BTreeMap::new();
+                collect_files(&entry.path(), &entry.path(), &mut files, &mut module_modes)?;
+                modules.insert(module_name.clone(), files);
+                modes.insert(module_name, module_modes);
             }
         }
 
@@ -63,6 +68,7 @@ impl RuntimeBundle {
         Ok(RuntimeBundle {
             descriptor,
             modules,
+            modes,
         })
     }
 
@@ -73,6 +79,7 @@ impl RuntimeBundle {
         let mut archive = tar::Archive::new(decoder);
         let mut descriptor_bytes: Option<Vec<u8>> = None;
         let mut modules: BTreeMap<String, BTreeMap<String, Vec<u8>>> = BTreeMap::new();
+        let mut modes: BTreeMap<String, BTreeMap<String, u32>> = BTreeMap::new();
 
         let entries = archive
             .entries()
@@ -88,6 +95,7 @@ impl RuntimeBundle {
             if !entry.header().entry_type().is_file() {
                 continue;
             }
+            let mode = entry.header().mode().unwrap_or(0o644);
             let mut data = Vec::new();
             entry
                 .read_to_end(&mut data)
@@ -101,7 +109,8 @@ impl RuntimeBundle {
                 if module.is_empty() || rel.is_empty() {
                     continue;
                 }
-                modules.entry(module).or_default().insert(rel, data);
+                modules.entry(module.clone()).or_default().insert(rel.clone(), data);
+                modes.entry(module).or_default().insert(rel, mode);
             }
         }
 
@@ -118,6 +127,7 @@ impl RuntimeBundle {
         Ok(RuntimeBundle {
             descriptor,
             modules,
+            modes,
         })
     }
 
@@ -132,11 +142,17 @@ impl RuntimeBundle {
                 let mut builder = tar::Builder::new(&mut encoder);
 
                 let descriptor_json = self.descriptor.to_json_pretty()?;
-                append_file(&mut builder, "runtime.json", descriptor_json.as_bytes())?;
+                append_file(&mut builder, "runtime.json", descriptor_json.as_bytes(), 0o644)?;
                 for (module, files) in &self.modules {
                     for (rel, data) in files {
                         let path = format!("modules/{module}/{rel}");
-                        append_file(&mut builder, &path, data)?;
+                        let mode = self
+                            .modes
+                            .get(module)
+                            .and_then(|m| m.get(rel))
+                            .copied()
+                            .unwrap_or(0o644);
+                        append_file(&mut builder, &path, data, mode)?;
                     }
                 }
                 builder
@@ -164,11 +180,12 @@ fn append_file<W: Write>(
     builder: &mut tar::Builder<W>,
     path: &str,
     data: &[u8],
+    mode: u32,
 ) -> Result<()> {
     let mut header = tar::Header::new_ustar();
     header.set_entry_type(tar::EntryType::Regular);
     header.set_size(data.len() as u64);
-    header.set_mode(0o644);
+    header.set_mode(mode);
     header.set_uid(0);
     header.set_gid(0);
     header.set_mtime(0);
@@ -186,6 +203,7 @@ fn collect_files(
     root: &Path,
     dir: &Path,
     out: &mut BTreeMap<String, Vec<u8>>,
+    modes: &mut BTreeMap<String, u32>,
 ) -> Result<()> {
     for entry in std::fs::read_dir(dir).map_err(|source| VeyraError::Io {
         path: dir.to_path_buf(),
@@ -194,7 +212,7 @@ fn collect_files(
         let entry = entry.map_err(|e| VeyraError::Other(e.to_string()))?;
         let path = entry.path();
         if path.is_dir() {
-            collect_files(root, &path, out)?;
+            collect_files(root, &path, out, modes)?;
         } else if path.is_file() {
             let rel = path
                 .strip_prefix(root)
@@ -205,8 +223,29 @@ fn collect_files(
                 path: path.clone(),
                 source,
             })?;
-            out.insert(rel, data);
+            let mode = file_mode(&path);
+            out.insert(rel.clone(), data);
+            modes.insert(rel, mode);
         }
     }
     Ok(())
+}
+
+#[cfg(unix)]
+fn file_mode(path: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path)
+        .map(|m| m.permissions().mode() & 0o7777)
+        .unwrap_or(0o644)
+}
+
+#[cfg(not(unix))]
+fn file_mode(path: &Path) -> u32 {
+    // On non-unix hosts, treat files under bin/ or sbin/ as executable.
+    let name = path.to_string_lossy().replace('\\', "/");
+    if name.contains("/bin/") || name.contains("/sbin/") {
+        0o755
+    } else {
+        0o644
+    }
 }

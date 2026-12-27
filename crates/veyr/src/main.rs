@@ -273,6 +273,13 @@ fn cmd_run(
                 std::fs::create_dir_all(parent).map_err(|e| VeyraError::Other(e.to_string()))?;
             }
             std::fs::write(&dest, data).map_err(|e| VeyraError::Other(e.to_string()))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = content.modes.get(rel).copied().unwrap_or(0o644);
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode))
+                    .map_err(|e| VeyraError::Other(e.to_string()))?;
+            }
         }
         let data_dir = temp.path().join(".veyra-data");
         std::fs::create_dir_all(&data_dir).map_err(|e| VeyraError::Other(e.to_string()))?;
@@ -391,7 +398,12 @@ fn resolve_runtime_modules(
         return Ok(Vec::new());
     }
     let store = RuntimeStore::new(scope);
-    let modules = manifest.runtime.modules.clone().unwrap_or_default();
+    // A Runtime always provides its `base` module; applications that do not
+    // list modules still need the base userland.
+    let mut modules = manifest.runtime.modules.clone().unwrap_or_default();
+    if modules.is_empty() {
+        modules.push("base".to_string());
+    }
     let resolution = store.resolve(
         &manifest.runtime.id,
         &manifest.runtime.version,

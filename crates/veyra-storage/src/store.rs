@@ -327,6 +327,12 @@ impl InstalledApp {
                 std::fs::create_dir_all(parent).with_path(parent)?;
             }
             std::fs::write(&dest, data).with_path(&dest)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode))
+                    .with_path(&dest)?;
+            }
             index.files.insert(
                 path.clone(),
                 DeploymentFile {

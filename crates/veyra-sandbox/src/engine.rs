@@ -12,6 +12,9 @@ use veyra_manifest::{ApplicationManifest, ExecutionMode};
 use crate::capabilities::{CapabilityReport, Mechanism, MechanismState, SecurityState};
 use crate::profile::{IsolationProfile, PortableProfile};
 
+/// Runtime module directories exposed at their standard root paths.
+const RUNTIME_ROOT_DIRS: &[&str] = &["bin", "sbin", "lib", "lib64", "usr", "etc", "share"];
+
 /// A request to execute an application.
 #[derive(Debug, Clone)]
 pub struct ExecutionRequest {
@@ -106,6 +109,16 @@ impl SandboxEngine {
             args.push("--ro-bind".to_string());
             args.push(module_dir.display().to_string());
             args.push(format!("/runtime/module-{i}"));
+            // Expose the module's userland directories at their standard
+            // locations so the application sees the Runtime, not the host.
+            for sub in RUNTIME_ROOT_DIRS {
+                let src = module_dir.join(sub);
+                if src.is_dir() {
+                    args.push("--ro-bind".to_string());
+                    args.push(src.display().to_string());
+                    args.push(format!("/{sub}"));
+                }
+            }
         }
 
         args.push("--bind".to_string());
@@ -253,6 +266,14 @@ impl SandboxEngine {
                 args.push("--ro-bind".to_string());
                 args.push(module_dir.display().to_string());
                 args.push(format!("/runtime/module-{i}"));
+                for sub in RUNTIME_ROOT_DIRS {
+                    let src = module_dir.join(sub);
+                    if src.is_dir() {
+                        args.push("--ro-bind".to_string());
+                        args.push(src.display().to_string());
+                        args.push(format!("/{sub}"));
+                    }
+                }
             }
             args.push("--bind".to_string());
             args.push(request.data_dir.display().to_string());

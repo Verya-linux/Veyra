@@ -39,6 +39,7 @@ fn runtime_bundle(version: &str) -> RuntimeBundle {
     RuntimeBundle {
         descriptor: runtime_descriptor(version),
         modules,
+        modes: BTreeMap::new(),
     }
 }
 
