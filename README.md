@@ -24,16 +24,19 @@ and the first Rust implementation are in this repository:
 - `crates/veyra-runtime` — Runtime descriptor, version ranges, resolution, Runtime store, GPU compatibility
 - `crates/veyra-storage` — content store, deployments, atomic switch, rollback, GC
 - `crates/veyra-sandbox` — host capability inspection, security state, execution engine
+- `crates/veyra-repository` — OCI Image Layout, TUF metadata, repository client
 - `crates/veyr` — the `veyr` CLI
 - `tools/veyra-build` — package builder
 - `tools/veyra-runtime-build` — Runtime bundle builder
+- `tools/veyra-repo-build` — repository builder
 - `examples/hello-world` — minimal example application
 - `examples/platform-runtime` — minimal example Runtime
 
 Sandbox execution uses Bubblewrap with namespaces, Seccomp, Landlock, cgroups v2,
 and xdg-desktop-portal when available. The host is inspected at execution time and
 the effective security state is reported; unavailable mechanisms are never silently
-ignored. Repository distribution (OCI, TUF) is planned for Phase 5.
+ignored. Repository distribution uses OCI Image Layout with TUF metadata
+(root, targets, snapshot, timestamp) and Ed25519 signatures.
 
 ### Building
 
@@ -63,6 +66,20 @@ cargo run -p veyr -- runtime list
 cargo run -p veyr -- runtime info org.veyra.Platform
 cargo run -p veyr -- runtime verify org.veyra.Platform 1.0
 cargo run -p veyr -- runtime remove org.veyra.Platform 1.0
+```
+
+Repository example:
+
+```
+cargo run -p veyra-repo-build -- --output ./repo --name local --repo-type local hello-world.vapply
+cargo run -p veyr -- repo add ./repo --yes
+cargo run -p veyr -- repo list
+cargo run -p veyr -- repo refresh
+cargo run -p veyr -- search hello
+cargo run -p veyr -- install org.example.HelloWorld
+cargo run -p veyr -- update org.example.HelloWorld
+cargo run -p veyr -- upgrade
+cargo run -p veyr -- repo remove local
 ```
 
 ---
@@ -172,10 +189,12 @@ veyra/
 │   ├── veyra-package/     # VAPP read/verify/write/sign/convert
 │   ├── veyra-runtime/     # runtime descriptor, version ranges, resolution, store, GPU
 │   ├── veyra-storage/     # content store, deployments, rollback, GC
-│   └── veyra-sandbox/     # host capabilities, security state, execution engine
+│   ├── veyra-sandbox/     # host capabilities, security state, execution engine
+│   └── veyra-repository/  # OCI layout, TUF metadata, repository client
 ├── tools/
 │   ├── veyra-build/       # package builder
-│   └── veyra-runtime-build/ # runtime bundle builder
+│   ├── veyra-runtime-build/ # runtime bundle builder
+│   └── veyra-repo-build/  # repository builder
 ├── tests/
 │   └── integration/       # end-to-end tests
 └── examples/
@@ -183,7 +202,7 @@ veyra/
     └── platform-runtime/
 ```
 
-Planned crates: `veyra-repository`, `veyra-security`, `veyra-inspect`.
+Planned crates: `veyra-security`, `veyra-inspect`.
 
 ---
 
@@ -195,7 +214,7 @@ Planned crates: `veyra-repository`, `veyra-security`, `veyra-inspect`.
 | 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) | Done |
 | 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | In progress |
 | 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | In progress |
-| 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | Planned |
+| 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | In progress |
 | 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | Planned |
 
 **MVP completion criteria:**

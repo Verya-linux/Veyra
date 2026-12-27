@@ -10,6 +10,10 @@ use veyra_core::Scope;
 use veyra_manifest::permissions::Permissions;
 use veyra_manifest::{ApplicationManifest, ExecutionMode};
 use veyra_package::{Package, PackageKind, SignatureStatus};
+use veyra_repository::{
+    add_repository, install_from_repository, refresh_repository, search_repositories,
+    RepositoryConfigStore,
+};
 use veyra_runtime::{RuntimeBundle, RuntimeStore};
 use veyra_sandbox::{
     inspect_host, parse_profile, ExecutionRequest, PortableProfile, SandboxEngine, SecurityState,
@@ -29,13 +33,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Install an application from a .vapply file.
+    /// Install an application from a .vapply file or a configured repository.
     Install {
-        /// Path to the package file.
-        package: PathBuf,
+        /// Path to a package file, or an application ID to install from a repository.
+        package: String,
         /// Allow installing an unsigned package.
         #[arg(long)]
         allow_unsigned: bool,
+        /// Install a specific version from a repository.
+        #[arg(long)]
+        version: Option<String>,
     },
     /// Remove an installed application.
     Remove { id: String },
@@ -86,16 +93,16 @@ enum Commands {
         #[command(subcommand)]
         command: RuntimeCommands,
     },
-    /// Repository management (not implemented in v0.1).
+    /// Repository management.
     Repo {
         #[command(subcommand)]
         command: RepoCommands,
     },
-    /// Search repositories (not implemented in v0.1).
+    /// Search configured repositories.
     Search { query: String },
-    /// Update an application (not implemented in v0.1).
+    /// Update an application from its repository.
     Update { id: String },
-    /// Update all applications (not implemented in v0.1).
+    /// Update all installed applications from their repositories.
     Upgrade,
 }
 
@@ -124,10 +131,20 @@ enum RuntimeCommands {
 
 #[derive(Subcommand)]
 enum RepoCommands {
+    /// List configured repositories.
     List,
-    Add { url: String },
+    /// Add a repository from a local directory or URL.
+    Add {
+        /// Local directory or base URL of the repository.
+        location: String,
+        /// Confirm the root key fingerprint without prompting.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Remove a configured repository.
     Remove { name: String },
-    Refresh,
+    /// Refresh repository metadata (all repositories if no name is given).
+    Refresh { name: Option<String> },
 }
 
 fn main() {
@@ -148,7 +165,8 @@ fn run(cli: Cli, scope: Scope) -> Result<()> {
         Commands::Install {
             package,
             allow_unsigned,
-        } => cmd_install(scope, &package, allow_unsigned),
+            version,
+        } => cmd_install(scope, &package, allow_unsigned, version.as_deref()),
         Commands::Remove { id } => cmd_remove(scope, &id),
         Commands::Run {
             target,
@@ -171,37 +189,57 @@ fn run(cli: Cli, scope: Scope) -> Result<()> {
         Commands::Gc => cmd_gc(scope),
         Commands::Convert { input, to, output } => cmd_convert(&input, &to, output.as_deref()),
         Commands::Runtime { command } => cmd_runtime(scope, command),
-        Commands::Repo { command } => cmd_repo(command),
-        Commands::Search { query } => Err(VeyraError::Other(format!(
-            "search is not implemented in v0.1 (query: {query})"
-        ))),
-        Commands::Update { id } => Err(VeyraError::Other(format!(
-            "update is not implemented in v0.1 (application: {id})"
-        ))),
-        Commands::Upgrade => Err(VeyraError::Other(
-            "upgrade is not implemented in v0.1".to_string(),
-        )),
+        Commands::Repo { command } => cmd_repo(scope, command),
+        Commands::Search { query } => cmd_search(scope, &query),
+        Commands::Update { id } => cmd_update(scope, &id),
+        Commands::Upgrade => cmd_upgrade(scope),
     }
 }
 
-fn cmd_install(scope: Scope, path: &Path, allow_unsigned: bool) -> Result<()> {
-    let package = Package::open(path)?;
+fn cmd_install(
+    scope: Scope,
+    target: &str,
+    allow_unsigned: bool,
+    version: Option<&str>,
+) -> Result<()> {
+    let path = Path::new(target);
+    if path.is_file() {
+        let package = Package::open(path)?;
+        if package.descriptor.kind != PackageKind::Installable {
+            return Err(VeyraError::KindMismatch(
+                "only .vapply packages can be installed; use `veyr run` for .vapp".to_string(),
+            ));
+        }
+        if package.signatures.is_empty() && !allow_unsigned {
+            return Err(VeyraError::SignatureInvalid(
+                "package is unsigned; pass --allow-unsigned to install it anyway".to_string(),
+            ));
+        }
+        let package_sha256 = sha256_file(path)?;
+        let app = InstalledApp::new(scope);
+        let deployment = app.install(&package, &package_sha256)?;
+        println!(
+            "installed {} {} ({})",
+            deployment.manifest.id, deployment.manifest.version, deployment.manifest.kind
+        );
+        return Ok(());
+    }
+
+    // Install from a configured repository.
+    let config_store = RepositoryConfigStore::new(scope);
+    let (package, repository) = install_from_repository(&config_store, target, version)?;
     if package.descriptor.kind != PackageKind::Installable {
         return Err(VeyraError::KindMismatch(
-            "only .vapply packages can be installed; use `veyr run` for .vapp".to_string(),
+            "repository package is not installable".to_string(),
         ));
     }
-    if package.signatures.is_empty() && !allow_unsigned {
-        return Err(VeyraError::SignatureInvalid(
-            "package is unsigned; pass --allow-unsigned to install it anyway".to_string(),
-        ));
-    }
-    let package_sha256 = sha256_file(path)?;
+    let bytes = package.to_bytes()?;
+    let package_sha256 = veyra_core::hash::sha256_bytes(&bytes);
     let app = InstalledApp::new(scope);
     let deployment = app.install(&package, &package_sha256)?;
     println!(
-        "installed {} {} ({})",
-        deployment.manifest.id, deployment.manifest.version, deployment.manifest.kind
+        "installed {} {} from repository '{}'",
+        deployment.manifest.id, deployment.manifest.version, repository
     );
     Ok(())
 }
@@ -579,20 +617,134 @@ fn cmd_runtime(scope: Scope, command: RuntimeCommands) -> Result<()> {
     }
 }
 
-fn cmd_repo(command: RepoCommands) -> Result<()> {
+fn cmd_repo(scope: Scope, command: RepoCommands) -> Result<()> {
+    let store = RepositoryConfigStore::new(scope);
     match command {
         RepoCommands::List => {
-            println!("no repositories configured");
+            let configs = store.load()?;
+            if configs.repositories.is_empty() {
+                println!("no repositories configured");
+                return Ok(());
+            }
+            for r in configs.repositories {
+                println!(
+                    "{} ({}) {} priority={}",
+                    r.name,
+                    r.kind,
+                    r.location,
+                    r.priority_override.unwrap_or_else(|| r.metadata.priority.unwrap_or(50))
+                );
+            }
             Ok(())
         }
-        RepoCommands::Add { url } => Err(VeyraError::Other(format!(
-            "repo add is not implemented in v0.1 (url: {url})"
-        ))),
-        RepoCommands::Remove { name } => Err(VeyraError::Other(format!(
-            "repo remove is not implemented in v0.1 (name: {name})"
-        ))),
-        RepoCommands::Refresh => Err(VeyraError::Other(
-            "repo refresh is not implemented in v0.1".to_string(),
-        )),
+        RepoCommands::Add { location, yes } => {
+            let config = add_repository(&store, &location, |fingerprint| {
+                println!("repository root key fingerprint: {fingerprint}");
+                if yes {
+                    return true;
+                }
+                // Non-interactive default: require --yes to confirm.
+                false
+            })?;
+            println!("added repository '{}'", config.name);
+            Ok(())
+        }
+        RepoCommands::Remove { name } => {
+            store.remove(&name)?;
+            println!("removed repository '{name}'");
+            Ok(())
+        }
+        RepoCommands::Refresh { name } => {
+            match name {
+                Some(name) => {
+                    let config = refresh_repository(&store, &name)?;
+                    println!(
+                        "refreshed repository '{}' (targets v{})",
+                        config.name,
+                        config
+                            .trusted_versions
+                            .get("targets.json")
+                            .copied()
+                            .unwrap_or(0)
+                    );
+                }
+                None => {
+                    let configs = store.load()?;
+                    for r in configs.repositories {
+                        let config = refresh_repository(&store, &r.name)?;
+                        println!(
+                            "refreshed repository '{}' (targets v{})",
+                            config.name,
+                            config
+                                .trusted_versions
+                                .get("targets.json")
+                                .copied()
+                                .unwrap_or(0)
+                        );
+                    }
+                }
+            }
+            Ok(())
+        }
     }
+}
+
+fn cmd_search(scope: Scope, query: &str) -> Result<()> {
+    let store = RepositoryConfigStore::new(scope);
+    let results = search_repositories(&store, query)?;
+    if results.is_empty() {
+        println!("no matching applications");
+        return Ok(());
+    }
+    for (repository, entry) in results {
+        println!(
+            "{} {} [{}] {}",
+            entry.id,
+            entry.versions.join(", "),
+            repository,
+            entry.name
+        );
+    }
+    Ok(())
+}
+
+fn cmd_update(scope: Scope, id: &str) -> Result<()> {
+    let config_store = RepositoryConfigStore::new(scope);
+    let (package, repository) = install_from_repository(&config_store, id, None)?;
+    let bytes = package.to_bytes()?;
+    let package_sha256 = veyra_core::hash::sha256_bytes(&bytes);
+    let app = InstalledApp::new(scope);
+    let deployment = app.install(&package, &package_sha256)?;
+    println!(
+        "updated {} to {} from repository '{}'",
+        deployment.manifest.id, deployment.manifest.version, repository
+    );
+    Ok(())
+}
+
+fn cmd_upgrade(scope: Scope) -> Result<()> {
+    let app = InstalledApp::new(scope);
+    let apps = app.list()?;
+    if apps.is_empty() {
+        println!("no applications installed");
+        return Ok(());
+    }
+    let config_store = RepositoryConfigStore::new(scope);
+    for installed in apps {
+        match install_from_repository(&config_store, &installed.id, None) {
+            Ok((package, repository)) => {
+                let bytes = package.to_bytes()?;
+                let package_sha256 = veyra_core::hash::sha256_bytes(&bytes);
+                let deployment = app.install(&package, &package_sha256)?;
+                println!(
+                    "updated {} to {} from repository '{}'",
+                    deployment.manifest.id, deployment.manifest.version, repository
+                );
+            }
+            Err(err) => {
+                eprintln!("warning: could not update {}: {err}", installed.id);
+            }
+        }
+    }
+    Ok(())
 }

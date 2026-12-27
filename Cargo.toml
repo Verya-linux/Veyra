@@ -7,10 +7,12 @@ members = [
     "crates/veyra-runtime",
     "crates/veyra-storage",
     "crates/veyra-sandbox",
+    "crates/veyra-repository",
     "crates/veyr",
     "tests/integration",
     "tools/veyra-build",
     "tools/veyra-runtime-build",
+    "tools/veyra-repo-build",
 ]
 
 [workspace.package]
@@ -27,6 +29,7 @@ dirs = "6"
 ed25519-dalek = { version = "2", features = ["rand_core"] }
 hex = "0.4"
 rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls"] }
 semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_jcs = "0.2"
