@@ -1761,6 +1761,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "veyra-inspect"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde_json",
+ "veyra-core",
+ "veyra-manifest",
+ "veyra-package",
+ "veyra-repository",
+ "veyra-security",
+]
+
+[[package]]
 name = "veyra-integration-tests"
 version = "0.1.0"
 dependencies = [
@@ -1774,6 +1787,7 @@ dependencies = [
  "veyra-repository",
  "veyra-runtime",
  "veyra-sandbox",
+ "veyra-security",
  "veyra-storage",
 ]
 
@@ -1883,6 +1897,22 @@ dependencies = [
  "veyra-manifest",
  "veyra-runtime",
  "veyra-storage",
+]
+
+[[package]]
+name = "veyra-security"
+version = "0.1.0"
+dependencies = [
+ "ed25519-dalek",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "veyra-core",
+ "veyra-manifest",
+ "veyra-package",
+ "veyra-repository",
 ]
 
 [[package]]

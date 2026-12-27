@@ -31,18 +31,53 @@ pub struct PublishPackage {
     pub summary: Option<String>,
     pub architectures: Vec<String>,
     pub bytes: Vec<u8>,
+    /// Longer description shown on application pages.
+    pub description: Option<String>,
+    pub categories: Vec<String>,
+    pub license: Option<String>,
+    pub homepage: Option<String>,
+    pub permissions: Option<serde_json::Value>,
+    pub execution: Option<serde_json::Value>,
+    pub runtime: Option<serde_json::Value>,
+    pub icon: Option<String>,
 }
 
 impl PublishPackage {
     /// Build a publish entry from a parsed package.
     pub fn from_package(package: &Package, bytes: Vec<u8>) -> Self {
+        let manifest = &package.manifest;
+        let metadata = manifest.metadata.as_ref();
+        let description = manifest
+            .description
+            .clone()
+            .or_else(|| metadata.and_then(|m| m.homepage.clone()));
+        let categories = metadata
+            .and_then(|m| m.categories.clone())
+            .unwrap_or_default();
+        let license = metadata.and_then(|m| m.license.clone());
+        let homepage = metadata.and_then(|m| m.homepage.clone());
+        let permissions = manifest
+            .permissions
+            .as_ref()
+            .and_then(|p| serde_json::to_value(p).ok());
+        let execution = serde_json::to_value(&manifest.execution).ok();
+        let runtime = serde_json::to_value(&manifest.runtime).ok();
+        let icon = manifest.desktop.as_ref().and_then(|d| d.icon.clone());
         PublishPackage {
             id: package.descriptor.id.clone(),
-            name: package.manifest.name.clone(),
+            name: manifest.name.clone(),
             version: package.descriptor.version.clone(),
-            summary: package.manifest.description.clone(),
+            summary: manifest.description.clone(),
             architectures: package.descriptor.architecture.clone(),
             bytes,
+            description,
+            categories,
+            license,
+            homepage,
+            permissions,
+            execution,
+            runtime,
+            icon,
         }
     }
 }
@@ -135,6 +170,15 @@ impl RepositoryBuilder {
                     versions: Vec::new(),
                     architectures: pkg.architectures.clone(),
                     digest: Some(digest.clone()),
+                    description: pkg.description.clone(),
+                    categories: pkg.categories.clone(),
+                    license: pkg.license.clone(),
+                    homepage: pkg.homepage.clone(),
+                    permissions: pkg.permissions.clone(),
+                    execution: pkg.execution.clone(),
+                    runtime: pkg.runtime.clone(),
+                    size: Some(pkg.bytes.len() as u64),
+                    icon: pkg.icon.clone(),
                     extra: Default::default(),
                 });
             if !entry.versions.contains(&pkg.version) {
@@ -142,6 +186,15 @@ impl RepositoryBuilder {
             }
             entry.versions.sort();
             entry.digest = Some(digest);
+            entry.size = Some(pkg.bytes.len() as u64);
+            entry.description = pkg.description.clone();
+            entry.categories = pkg.categories.clone();
+            entry.license = pkg.license.clone();
+            entry.homepage = pkg.homepage.clone();
+            entry.permissions = pkg.permissions.clone();
+            entry.execution = pkg.execution.clone();
+            entry.runtime = pkg.runtime.clone();
+            entry.icon = pkg.icon.clone();
         }
 
         // 2. Write repository.json.

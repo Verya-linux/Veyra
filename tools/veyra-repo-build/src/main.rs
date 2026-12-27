@@ -23,11 +23,29 @@ struct Cli {
     /// Repository type: official, community, private, or local.
     #[arg(long, default_value = "local")]
     repo_type: String,
+    /// Human-readable repository description.
+    #[arg(long)]
+    description: Option<String>,
+    /// Repository homepage URL.
+    #[arg(long)]
+    homepage: Option<String>,
+    /// Default priority (0-100).
+    #[arg(long, default_value_t = 50)]
+    priority: u8,
     /// Package files (.vapp or .vapply) to publish.
     packages: Vec<PathBuf>,
     /// Ed25519 signing key in hex (32 bytes). If omitted a new key is generated.
     #[arg(long)]
     key: Option<String>,
+    /// Read the signing key from a file instead of the command line.
+    #[arg(long)]
+    key_file: Option<PathBuf>,
+    /// Copy the website directory into the repository output.
+    #[arg(long)]
+    website: Option<PathBuf>,
+    /// Base URL of the published repository (used to fill `tuf.root`).
+    #[arg(long)]
+    base_url: Option<String>,
 }
 
 fn main() {
@@ -51,8 +69,22 @@ fn run(cli: Cli) -> Result<()> {
         }
     };
 
-    let signing_key = match &cli.key {
-        Some(hex_key) => veyra_package::parse_signing_key(hex_key)?,
+    let key_hex = match (&cli.key, &cli.key_file) {
+        (Some(hex_key), _) => Some(hex_key.clone()),
+        (None, Some(path)) => Some(
+            std::fs::read_to_string(path)
+                .map_err(|source| VeyraError::Io {
+                    path: path.clone(),
+                    source,
+                })?
+                .trim()
+                .to_string(),
+        ),
+        (None, None) => None,
+    };
+
+    let signing_key = match key_hex {
+        Some(hex_key) => veyra_package::parse_signing_key(&hex_key)?,
         None => SigningKey::generate(&mut rand_core::OsRng),
     };
     let verifying_key = signing_key.verifying_key();
@@ -60,15 +92,23 @@ fn run(cli: Cli) -> Result<()> {
     println!("root key id: {key_id}");
     println!("root public key: {}", hex::encode(verifying_key.to_bytes()));
 
+    let tuf = cli.base_url.as_ref().map(|base| {
+        let base = base.trim_end_matches('/');
+        veyra_repository::metadata::TufLocation {
+            root: format!("{base}/veyra/tuf/root.json"),
+            mirrors: Vec::new(),
+        }
+    });
+
     let metadata = RepositoryMetadata {
         schema: veyra_repository::metadata::REPOSITORY_SCHEMA.to_string(),
         name: cli.name.clone(),
         repo_type,
-        description: None,
-        homepage: None,
-        priority: Some(50),
+        description: cli.description.clone(),
+        homepage: cli.homepage.clone(),
+        priority: Some(cli.priority),
         application_priority: None,
-        tuf: None,
+        tuf,
         federation: None,
         extra: Default::default(),
     };
@@ -83,6 +123,36 @@ fn run(cli: Cli) -> Result<()> {
         builder.add_package(PublishPackage::from_package(&package, bytes));
     }
     let root = builder.build()?;
+
+    if let Some(website) = &cli.website {
+        copy_dir(website, &root)?;
+        println!("copied website from {}", website.display());
+    }
+
     println!("built repository at {}", root.display());
+    Ok(())
+}
+
+fn copy_dir(src: &std::path::Path, dst: &std::path::Path) -> Result<()> {
+    for entry in std::fs::read_dir(src).map_err(|source| VeyraError::Io {
+        path: src.to_path_buf(),
+        source,
+    })? {
+        let entry = entry.map_err(|e| VeyraError::Other(e.to_string()))?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            std::fs::create_dir_all(&target).map_err(|source| VeyraError::Io {
+                path: target.clone(),
+                source,
+            })?;
+            copy_dir(&path, &target)?;
+        } else {
+            std::fs::copy(&path, &target).map_err(|source| VeyraError::Io {
+                path: target,
+                source,
+            })?;
+        }
+    }
     Ok(())
 }

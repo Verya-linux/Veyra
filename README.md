@@ -15,8 +15,8 @@ library versions.
 
 ## Status
 
-**Phase 2 — Core Package Manager (in progress).** The specification set (v0.1)
-and the first Rust implementation are in this repository:
+**Phase 6 — Developer Ecosystem (in progress).** The specification set (v0.1)
+and the Rust implementation through Phase 6 are in this repository:
 
 - `crates/veyra-core` — shared types, hashing, identifier validation, strict JSON
 - `crates/veyra-manifest` — application manifest and permission schema/validation
@@ -25,12 +25,15 @@ and the first Rust implementation are in this repository:
 - `crates/veyra-storage` — content store, deployments, atomic switch, rollback, GC
 - `crates/veyra-sandbox` — host capability inspection, security state, execution engine
 - `crates/veyra-repository` — OCI Image Layout, TUF metadata, repository client
+- `crates/veyra-security` — permission profiles, human-readable presentation, trust evaluation
 - `crates/veyr` — the `veyr` CLI
 - `tools/veyra-build` — package builder
 - `tools/veyra-runtime-build` — Runtime bundle builder
 - `tools/veyra-repo-build` — repository builder
+- `tools/veyra-inspect` — package and repository inspector
 - `examples/hello-world` — minimal example application
 - `examples/platform-runtime` — minimal example Runtime
+- `examples/editor`, `examples/media-player`, `examples/notes` — example applications
 
 Sandbox execution uses Bubblewrap with namespaces, Seccomp, Landlock, cgroups v2,
 and xdg-desktop-portal when available. The host is inspected at execution time and
@@ -80,6 +83,21 @@ cargo run -p veyr -- install org.example.HelloWorld
 cargo run -p veyr -- update org.example.HelloWorld
 cargo run -p veyr -- upgrade
 cargo run -p veyr -- repo remove local
+```
+
+Official repository (LAN):
+
+```
+cargo run -p veyr -- repo add http://192.168.1.16:8081 --yes
+cargo run -p veyr -- search editor
+cargo run -p veyr -- install org.example.Editor
+```
+
+Inspect a package or repository:
+
+```
+cargo run -p veyra-inspect -- package hello-world.vapply
+cargo run -p veyra-inspect -- repo ./repo
 ```
 
 ---
@@ -190,19 +208,22 @@ veyra/
 │   ├── veyra-runtime/     # runtime descriptor, version ranges, resolution, store, GPU
 │   ├── veyra-storage/     # content store, deployments, rollback, GC
 │   ├── veyra-sandbox/     # host capabilities, security state, execution engine
-│   └── veyra-repository/  # OCI layout, TUF metadata, repository client
+│   ├── veyra-repository/  # OCI layout, TUF metadata, repository client
+│   └── veyra-security/    # permission profiles, presentation, trust evaluation
 ├── tools/
 │   ├── veyra-build/       # package builder
 │   ├── veyra-runtime-build/ # runtime bundle builder
-│   └── veyra-repo-build/  # repository builder
+│   ├── veyra-repo-build/  # repository builder
+│   └── veyra-inspect/     # package and repository inspector
 ├── tests/
 │   └── integration/       # end-to-end tests
 └── examples/
     ├── hello-world/
-    └── platform-runtime/
+    ├── platform-runtime/
+    ├── editor/
+    ├── media-player/
+    └── notes/
 ```
-
-Planned crates: `veyra-security`, `veyra-inspect`.
 
 ---
 
@@ -215,7 +236,7 @@ Planned crates: `veyra-security`, `veyra-inspect`.
 | 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | In progress |
 | 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | In progress |
 | 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | In progress |
-| 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | Planned |
+| 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | In progress |
 
 **MVP completion criteria:**
 
