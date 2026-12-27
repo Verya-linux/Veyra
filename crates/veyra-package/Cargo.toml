@@ -1,0 +1,27 @@
+[package]
+name = "veyra-package"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+semver.workspace = true
+serde.workspace = true
+serde_jcs.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+thiserror.workspace = true
+time.workspace = true
+veyra-core = { path = "../veyra-core" }
+veyra-manifest = { path = "../veyra-manifest" }
+zstd.workspace = true
+
+[dev-dependencies]
+rand_core.workspace = true
+tempfile.workspace = true

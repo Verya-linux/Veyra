@@ -1,0 +1,30 @@
+{
+  "schema": "org.veyra.application.v1",
+  "id": "org.example.HelloWorld",
+  "name": "Hello World",
+  "version": "1.0.0",
+  "description": "Minimal Veyra example application",
+  "architecture": ["x86_64", "aarch64"],
+  "runtime": {
+    "id": "org.veyra.Platform",
+    "version": "1.0",
+    "mode": "shared"
+  },
+  "execution": {
+    "default": "sandbox",
+    "supported": ["sandbox", "portable"]
+  },
+  "entrypoint": {
+    "command": "bin/hello"
+  },
+  "permissions": {
+    "network": { "internet": "deny", "local_network": "deny" },
+    "filesystem": [],
+    "devices": { "camera": "deny", "usb": "deny", "gpu": "deny" },
+    "display": { "wayland": "deny", "x11": "deny" }
+  },
+  "metadata": {
+    "license": "Apache-2.0",
+    "categories": ["Utility"]
+  }
+}

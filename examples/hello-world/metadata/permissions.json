@@ -1,0 +1,7 @@
+{
+  "schema": "org.veyra.permissions.v1",
+  "network": { "internet": "deny", "local_network": "deny" },
+  "filesystem": [],
+  "display": { "wayland": "deny", "x11": "deny" },
+  "devices": { "camera": "deny", "usb": "deny", "gpu": "deny" }
+}

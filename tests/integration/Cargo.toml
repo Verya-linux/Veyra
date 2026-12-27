@@ -1,0 +1,17 @@
+[package]
+name = "veyra-integration-tests"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+veyra-core = { path = "../../crates/veyra-core" }
+veyra-manifest = { path = "../../crates/veyra-manifest" }
+veyra-package = { path = "../../crates/veyra-package" }
+veyra-runtime = { path = "../../crates/veyra-runtime" }
+veyra-storage = { path = "../../crates/veyra-storage" }
+ed25519-dalek.workspace = true
+rand_core.workspace = true
+serde_json.workspace = true
+tempfile.workspace = true

@@ -1,0 +1,12 @@
+{
+  "schema": "org.veyra.runtime.v1",
+  "runtime": "org.veyra.Platform",
+  "version": "1.0",
+  "abi": {
+    "family": "veyra-linux",
+    "revision": 1,
+    "libc": "glibc",
+    "minimum_glibc": "2.31"
+  },
+  "modules": ["base"]
+}

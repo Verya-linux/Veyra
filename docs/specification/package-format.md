@@ -151,6 +151,9 @@ whole stream.
 | `architecture` | array of string | **MUST** | Architecture identifiers; **MUST** match the application manifest |
 | `created` | string | **SHOULD** | RFC 3339 timestamp |
 | `build` | object | **MAY** | Reproducibility metadata (Section 4.4) |
+| `validity` | object | **MAY** | Optional signature validity window (Section 8.4) |
+| `validity.not_before` | string | **MUST** if `validity` present | RFC 3339 timestamp |
+| `validity.not_after` | string | **MUST** if `validity` present | RFC 3339 timestamp, later than `not_before` |
 | `layers` | array of object | **MUST** | Layer index; at least one entry |
 | `layers[].name` | string | **MUST** | Layer name, unique within the package |
 | `layers[].path` | string | **MUST** | Path relative to the package root |
@@ -377,10 +380,6 @@ what is being signed.
   },
   "vapp_sha256": "…",
   "checksums_sha256": "…",
-  "validity": {
-    "not_before": "2026-12-27T00:00:00Z",
-    "not_after": "2027-12-27T00:00:00Z"
-  },
   "files": {
     "metadata/appstream.xml": "…",
     "metadata/permissions.json": "…",
@@ -402,9 +401,6 @@ what is being signed.
 | `package.architecture` | array of string | **MUST** | Architecture identifiers |
 | `vapp_sha256` | string | **MUST** | SHA-256 of the `vapp.json` bytes |
 | `checksums_sha256` | string | **MUST** | SHA-256 of the `checksums/sha256.json` bytes |
-| `validity` | object | **MAY** | Optional validity window (Section 8.4) |
-| `validity.not_before` | string | **MUST** if `validity` present | RFC 3339 timestamp |
-| `validity.not_after` | string | **MUST** if `validity` present | RFC 3339 timestamp, later than `not_before` |
 | `files` | object | **MUST** | The `files` map from `checksums/sha256.json` |
 
 The signed bytes are the **RFC 8785 JSON Canonicalization Scheme (JCS)** encoding
@@ -457,8 +453,9 @@ of the signature statement, UTF-8 encoded.
 
 ### 8.4 Validity and revocation
 
-- A signature statement **MAY** include a `validity` object with `not_before` and
-  `not_after` timestamps.
+- `vapp.json` **MAY** include a `validity` object with `not_before` and `not_after`
+  timestamps. Because `vapp.json` is covered by `vapp_sha256` in the signature
+  statement, the validity window is authenticated by the signature.
 - If `validity` is present, a verifier **MUST** reject the signature when the
   current time is outside the window.
 - If `validity` is absent, the signature has no time limit; freshness is then

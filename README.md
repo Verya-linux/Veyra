@@ -15,8 +15,40 @@ library versions.
 
 ## Status
 
-**Specification v0.1 — Proposed.** No implementation exists yet. This repository
-contains the normative specification set and the architecture document.
+**Phase 2 — Core Package Manager (in progress).** The specification set (v0.1)
+and the first Rust implementation are in this repository:
+
+- `crates/veyra-core` — shared types, hashing, identifier validation, strict JSON
+- `crates/veyra-manifest` — application manifest and permission schema/validation
+- `crates/veyra-package` — VAPP read/verify/write/sign/convert
+- `crates/veyra-runtime` — Runtime descriptor, version ranges, resolution
+- `crates/veyra-storage` — content store, deployments, atomic switch, rollback, GC
+- `crates/veyr` — the `veyr` CLI
+- `tools/veyra-build` — package builder
+- `examples/hello-world` — minimal example application
+
+Sandbox execution (Bubblewrap, namespaces, Seccomp, Landlock) and repository
+distribution (OCI, TUF) are planned for later phases. On hosts without sandbox
+support, `veyr run` reports that the application is running unconfined.
+
+### Building
+
+```
+cargo build --release
+cargo test
+```
+
+### Quick start
+
+```
+cargo run -p veyra-build -- examples/hello-world --output hello-world.vapp
+cargo run -p veyr -- convert hello-world.vapp --to installable --output hello-world.vapply
+cargo run -p veyr -- install hello-world.vapply --allow-unsigned
+cargo run -p veyr -- list
+cargo run -p veyr -- verify org.example.HelloWorld
+cargo run -p veyr -- run org.example.HelloWorld
+cargo run -p veyr -- remove org.example.HelloWorld
+```
 
 ---
 
@@ -106,10 +138,7 @@ without rebuilding the application content.
 
 ---
 
-## Planned Repository Layout
-
-The implementation will follow the layout below. Only `docs/` and `LICENSE` exist
-at v0.1.
+## Repository Layout
 
 ```
 veyra/
@@ -122,41 +151,35 @@ veyra/
 │   ├── specification/
 │   └── security/
 ├── crates/
-│   ├── veyr/
-│   ├── veyra-core/
-│   ├── veyra-package/
-│   ├── veyra-runtime/
-│   ├── veyra-sandbox/
-│   ├── veyra-storage/
-│   ├── veyra-repository/
-│   ├── veyra-security/
-│   └── veyra-manifest/
+│   ├── veyr/              # CLI
+│   ├── veyra-core/        # shared types, hashing, strict JSON
+│   ├── veyra-manifest/    # manifest + permissions schema
+│   ├── veyra-package/     # VAPP read/verify/write/sign/convert
+│   ├── veyra-runtime/     # runtime descriptor, version ranges, resolution
+│   └── veyra-storage/     # content store, deployments, rollback, GC
 ├── tools/
-│   ├── veyra-build/
-│   └── veyra-inspect/
-├── schemas/
-│   ├── manifest/
-│   └── repository/
+│   └── veyra-build/       # package builder
 ├── tests/
-│   ├── integration/
-│   ├── compatibility/
-│   └── security/
+│   └── integration/       # end-to-end tests
 └── examples/
     └── hello-world/
 ```
+
+Planned crates: `veyra-sandbox`, `veyra-repository`, `veyra-security`,
+`veyra-inspect`.
 
 ---
 
 ## Roadmap
 
-| Phase | Deliverable |
-|---|---|
-| 1 | Specification v0.1 |
-| 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) |
-| 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) |
-| 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) |
-| 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) |
-| 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) |
+| Phase | Deliverable | Status |
+|---|---|---|
+| 1 | Specification v0.1 | Done |
+| 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) | In progress |
+| 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | Planned |
+| 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | Planned |
+| 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | Planned |
+| 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | Planned |
 
 **MVP completion criteria:**
 
