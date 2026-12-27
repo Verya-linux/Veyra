@@ -250,7 +250,7 @@ veyra/
 | 1 | Specification v0.1 | Done |
 | 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) | Done |
 | 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | Done |
-| 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | In progress |
+| 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | Done |
 | 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | Done |
 | 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | In progress |
 
