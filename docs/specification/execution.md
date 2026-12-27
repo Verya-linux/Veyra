@@ -78,6 +78,29 @@ explicit and reproducible.
 - The `full` profile **MUST** apply the same mechanism set as Sandbox mode.
 - Selecting `none` **MUST** trigger the warning in Section 2.2.
 
+#### Repository-provided isolation profiles
+
+Repositories **MAY** provide additional Portable isolation profiles.
+
+- A repository-provided profile name **MUST** be namespaced:
+  `<repository>.<profile>`, for example `example.strict`.
+- A repository-provided profile **MUST** be declared in the repository's signed
+  metadata and covered by TUF targets.
+- A repository-provided profile **MUST NOT** use an unqualified name or the
+  `veyra.` prefix.
+- A repository-provided profile **MUST** be defined as a subset of the mechanism
+  set in Section 3.3; it **MUST NOT** introduce new mechanisms.
+- A repository-provided profile **MUST NOT** be applied automatically. The user
+  **MUST** explicitly select it, and the resulting mechanism set **MUST** be
+  displayed before it takes effect.
+- Removing a repository **MUST NOT** change profiles already applied; the applied
+  mechanism set remains as recorded.
+- A repository-provided profile **MUST NOT** be reported as stronger than the
+  mechanisms actually available on the host.
+- A repository-provided profile **MUST** declare its mechanism set explicitly; it
+  **MUST NOT** reference a built-in profile by name. Built-in profile names are
+  reserved for the built-in definitions.
+
 ### 2.3 Mode selection
 
 ```
@@ -219,6 +242,15 @@ directory unless granted.
 - If the application requires GPU access and the driver is incompatible, execution
   **MUST** fail unless the user explicitly accepts software rendering or no GPU
   access.
+- The compatibility check result **MAY** be cached per host and driver version.
+  A cache entry **MUST** include the host driver version and the Runtime's
+  `host_requirements` digest; it **MUST** be invalidated when either changes.
+- A cached result **MUST NOT** be used to skip the capability check when the
+  driver version or Runtime requirements have changed.
+- The cache **MUST** be stored in the user's state directory and **MUST NOT** be
+  shared between users.
+- The cache **MUST** be invalidated on kernel version changes as well as driver
+  version changes; the cache key **MUST** include the kernel release string.
 
 ### 4.3 D-Bus
 
@@ -298,7 +330,9 @@ An implementation conforms to this specification if it:
 
 ---
 
-## 10. Open Questions
+## 10. Decisions
 
-- Should Portable isolation profiles be extensible by repositories?
-- Should the GPU compatibility check be cached per host and driver version?
+- Portable isolation profiles are extensible by repositories under a namespaced
+  name; they declare mechanisms explicitly and cannot reference built-in profiles.
+- The GPU compatibility cache is keyed by host driver version, kernel release,
+  and the Runtime's `host_requirements` digest.

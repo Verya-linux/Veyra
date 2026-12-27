@@ -119,7 +119,8 @@ independent of the Runtime ABI and of other modules.
   "name": "graphics",
   "abi": {
     "family": "veyra-linux-graphics",
-    "revision": 1
+    "revision": 2,
+    "compatible_revisions": [1, 2]
   }
 }
 ```
@@ -129,15 +130,27 @@ independent of the Runtime ABI and of other modules.
 | `name` | string | **MUST** | Module name |
 | `abi.family` | string | **MUST** if `abi` present | Module ABI family |
 | `abi.revision` | integer | **MUST** if `abi` present | Module ABI revision |
+| `abi.compatible_revisions` | array of integer | **MAY** | Revisions this module remains compatible with |
 
 - A module without an `abi` object inherits the Runtime ABI.
 - Two modules are compatible when their `abi.family` values differ, or when both
   `family` and `revision` are equal.
 - A module ABI revision **MUST** be incremented when the module's public ABI
   changes.
+- `compatible_revisions` expresses a compatibility range as an explicit set of
+  revisions. When omitted, it defaults to `[revision]` (exact match only).
+- `compatible_revisions` **MUST** contain `revision` and **MUST NOT** contain
+  duplicates.
+- A module with `revision: 2` and `compatible_revisions: [1, 2]` is compatible
+  with an application built against revision 1 or 2.
 - An application that requires a specific module ABI **MAY** declare it in its
   manifest's `runtime.modules` as `name@revision`; a plain `name` means any
   revision compatible with the Runtime ABI.
+- A module requirement `name@revision` is satisfied when the installed module's
+  `revision` equals the requested revision or the requested revision appears in
+  `compatible_revisions`.
+- `compatible_revisions` **MUST** be an explicit set of integers; ranges and
+  wildcards are not defined for module ABI in v0.1.
 
 ### 4.4 Host boundary
 
@@ -168,7 +181,8 @@ interfaces it supports:
       { "interface": "vulkan", "min_version": "1.2", "max_version": "1.4" },
       { "interface": "opengl", "min_version": "4.5" },
       { "interface": "egl", "min_version": "1.5" }
-    ]
+    ],
+    "gpu_capabilities": ["compute", "present", "video-decode"]
   }
 }
 ```
@@ -179,6 +193,7 @@ interfaces it supports:
 | `gpu_drivers[].interface` | string | **MUST** | `vulkan`, `opengl`, or `egl` |
 | `gpu_drivers[].min_version` | string | **MUST** | Minimum supported interface version |
 | `gpu_drivers[].max_version` | string | **MAY** | Maximum tested interface version |
+| `host_requirements.gpu_capabilities` | array of string | **MAY** | Required GPU capability set |
 
 - A Runtime **MAY** declare multiple entries for the same interface to express
   disjoint supported ranges.
@@ -189,6 +204,29 @@ interfaces it supports:
   or unsupported.
 - A Runtime **MUST NOT** assume a specific vendor driver; compatibility is
   expressed only in terms of standard interfaces.
+
+#### GPU capability set
+
+`gpu_capabilities` is the primary compatibility declaration. Interface versions
+are a secondary, more precise check.
+
+| Capability | Meaning |
+|---|---|
+| `compute` | General-purpose GPU compute |
+| `present` | On-screen presentation |
+| `video-decode` | Hardware video decoding |
+| `video-encode` | Hardware video encoding |
+
+- A Runtime that declares `gpu_capabilities` **MUST** have all listed capabilities
+  available on the host for GPU access to be granted.
+- A host capability **MUST** be determined from the host's driver interfaces, not
+  assumed from the driver vendor.
+- If `gpu_capabilities` is absent, the Runtime is treated as requiring `present`
+  only.
+- If `gpu_drivers` is also present, both checks **MUST** pass.
+- An unknown capability name **MUST** be rejected at validation time.
+- The capability set is closed in v0.1: publishers **MUST NOT** define custom
+  capability names. Adding a capability requires a specification revision.
 
 ---
 
@@ -302,6 +340,7 @@ following forms are defined; any other form **MUST** be rejected.
 | `>1.2.3` | Greater than `1.2.3` |
 | `<=1.2.3` | At most `1.2.3` |
 | `<1.2.3` | Less than `1.2.3` |
+| `!=1.2.3` | Any version except `1.2.3` |
 | `A B` (space-separated) | Both `A` and `B` (logical AND) |
 
 Rules:
@@ -314,9 +353,15 @@ Rules:
 - A range **MUST NOT** be empty; a requirement that matches no version is invalid.
 - A range **MAY** contain a logical OR (`||`). `A || B` matches when `A` or `B`
   matches. `||` has lower precedence than the space-separated AND.
+- A range **MAY** contain exclusion (`!=`). `!=1.2.3` matches any version other
+  than `1.2.3`; it **MUST** be combined with another comparator to be meaningful
+  (for example, `^1.2.3 !=1.2.5`).
 - A requirement **MUST** be a single string; an array of requirements is not
   defined in v0.1.
+- Wildcard comparators (`1.2.x`, `1.*`) are **NOT** defined in v0.1; a requirement
+  containing a wildcard **MUST** be rejected.
 - Example: `^1.2.3 || ~2.0.0` matches `1.2.3` through `1.x` and `2.0.x`.
+- Example: `^1.2.3 !=1.2.5` matches `1.2.3` through `1.x` except `1.2.5`.
 
 ---
 
@@ -387,9 +432,11 @@ An implementation conforms to this specification if it:
 
 ---
 
-## 11. Open Questions
+## 11. Decisions
 
-- Should module ABI compatibility ranges be expressible, or only exact revisions?
-- Should GPU driver compatibility be expressed as a capability set rather than
-  interface version ranges?
-- Should version ranges support exclusion (`!=`)?
+- Module ABI compatibility is expressed as an explicit set of revisions
+  (`compatible_revisions`); ranges are not defined.
+- GPU compatibility is expressed primarily as a closed capability set
+  (`gpu_capabilities`), with interface version ranges as a secondary check.
+- Version ranges support `!=` exclusion and `||` disjunction, but not wildcard
+  comparators.

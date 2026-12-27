@@ -143,6 +143,36 @@ repository/
 - The catalog **MUST NOT** be trusted on the basis of an HTTP signature or TLS
   alone; TUF targets is the signature of record.
 
+#### Per-application catalog documents
+
+A repository **MAY** split the catalog into per-application documents for
+incremental refresh.
+
+```
+veyra/metadata/
+├── repository.json
+├── catalog.json
+└── applications/
+    ├── org.example.Editor.json
+    └── org.example.Other.json
+```
+
+- Each per-application document **MUST** use the schema
+  `org.veyra.catalog-entry.v1` and contain the same fields as one entry in
+  `catalog.json`'s `applications` array.
+- Each per-application document **MUST** be listed in TUF targets metadata with
+  its SHA-256 digest.
+- `catalog.json` **MUST** list the application IDs and the digest of each
+  per-application document.
+- A client **MAY** fetch only the per-application documents it needs.
+- A per-application document **MUST NOT** contradict `catalog.json`; if they
+  disagree, the client **MUST** treat the catalog as inconsistent and report an
+  error.
+- A repository that provides per-application documents **MUST** also provide
+  `catalog.json` for clients that do not support incremental refresh.
+- Per-application catalog documents are full documents, not deltas; delta updates
+  are not defined in v0.1.
+
 ### 4.3 Repository priority
 
 - `priority` is an integer from 0 to 100; higher values are preferred.
@@ -155,6 +185,31 @@ repository/
   override **MUST** be stored separately from the repository's own metadata.
 - Priority **MUST NOT** affect trust: a higher-priority repository is not more
   trusted, and its packages **MUST** still pass TUF and signature verification.
+
+#### Per-application priority
+
+A repository **MAY** declare per-application priority overrides in its
+`repository.json`:
+
+```json
+{
+  "priority": 50,
+  "application_priority": {
+    "org.example.Editor": 80
+  }
+}
+```
+
+- `application_priority` maps an application ID to an integer 0–100.
+- A per-application priority **MUST** override the repository's default priority
+  for that application only.
+- A per-application priority **MUST NOT** override a user's local priority
+  override.
+- An application ID in `application_priority` that is not present in the
+  repository **MUST** be ignored with a warning.
+- Per-application priority **MUST NOT** affect trust.
+- Per-application priority is a single integer only; ranges are not defined in
+  v0.1.
 
 ---
 
@@ -259,6 +314,11 @@ candidate, or require the user to choose when priorities tie.
 A repository that participates in federation **MUST** publish a discovery
 document at the URL declared in `repository.json`'s `federation.discovery`.
 
+If `federation.discovery` is omitted, the client **MUST** look for the document
+at the well-known location `/.well-known/veyra-federation.json` relative to the
+repository URL. The well-known location is the default and **MUST** remain
+supported; an explicit `federation.discovery` URL **MAY** override it.
+
 ```json
 {
   "schema": "org.veyra.federation.v1",
@@ -313,10 +373,10 @@ An implementation conforms to this specification if it:
 
 ---
 
-## 10. Open Questions
+## 10. Decisions
 
-- Should the federation discovery document support a well-known URL
-  (`/.well-known/veyra-federation.json`) as a default location?
-- Should repository priority be per-application as well as per-repository?
-- Should the catalog be split into per-application documents for incremental
-  refresh?
+- The well-known federation discovery location is the default and remains
+  supported; an explicit `federation.discovery` URL may override it.
+- Per-application priority is a single integer, not a range.
+- Per-application catalog documents are full documents; delta updates are not
+  defined in v0.1.

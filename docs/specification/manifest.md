@@ -219,6 +219,11 @@ expanded.
 - Expansion **MUST** occur after the sandbox filesystem is constructed, so the
   expanded paths refer to the sandbox view.
 - Expanded values **MUST NOT** be re-parsed for further variables.
+- Host environment variables **MUST NOT** be expanded. Only the variables in the
+  table above are available.
+- A manifest **MUST NOT** declare its own variables.
+- A small allowlist of host environment variables is **NOT** defined in v0.1;
+  adding one requires a specification revision.
 
 ### 8.2 Multiple entrypoints
 
@@ -235,12 +240,33 @@ An application **MAY** declare additional entrypoints in `entrypoints`:
 ```
 
 - `entrypoints` **MUST** be an array of objects with the same fields as
-  `entrypoint`.
+  `entrypoint`, plus an optional `permissions` object.
 - Each entrypoint **MUST** have a unique `name`.
 - An entrypoint named `default` **MUST NOT** appear in `entrypoints`; the
   `entrypoint` object is the default.
 - A user **MAY** select an entrypoint with `veyr run --entrypoint <name>`.
 - An unknown entrypoint name **MUST** fail with a diagnostic listing valid names.
+
+#### Per-entrypoint permissions
+
+An entrypoint **MAY** declare a `permissions` object that narrows the
+application's permissions for that entrypoint.
+
+- The entrypoint's `permissions` **MUST** use the same schema as the top-level
+  `permissions` object.
+- An entrypoint **MUST NOT** grant a permission that the top-level `permissions`
+  object does not declare.
+- An entrypoint **MUST NOT** widen a permission: if the top-level state is
+  `deny`, the entrypoint **MUST NOT** set `allow` or `ask`.
+- When an entrypoint omits `permissions`, it inherits the top-level permissions.
+- When an entrypoint declares `permissions`, the effective permission set is the
+  intersection of the top-level set and the entrypoint set, with the more
+  restrictive state winning (`deny` > `ask` > `allow`).
+- The effective permission set for the selected entrypoint **MUST** be displayed
+  before execution.
+- An entrypoint **MUST NOT** declare a permission that is absent from the
+  top-level `permissions` object; per-entrypoint permissions only narrow, never
+  add. Adding permissions requires a new top-level declaration and user approval.
 
 ---
 
@@ -258,6 +284,21 @@ schema is defined in `permissions.md`.
 - Unknown permission names **MUST NOT** be granted implicitly.
 - The `permissions` object in the manifest **MUST** agree with
   `metadata/permissions.json` when that file is present.
+
+### 9.1 Omission and `metadata/permissions.json`
+
+- If `permissions` is omitted and `metadata/permissions.json` is absent, the
+  application has no permissions (all-deny).
+- If `permissions` is omitted and `metadata/permissions.json` is present, the
+  manifest **MUST** be rejected: the two sources would disagree about the
+  declared permissions.
+- If `permissions` is present and `metadata/permissions.json` is absent, the
+  manifest's `permissions` object is authoritative.
+- If both are present, they **MUST** be semantically equal; a mismatch **MUST**
+  cause validation to fail.
+- `metadata/permissions.json` is **NOT** deprecated in v0.1; it remains a
+  supported declaration source for tools that read permissions without parsing
+  the manifest.
 
 ---
 
@@ -353,10 +394,11 @@ An implementation conforms to this specification if it:
 
 ---
 
-## 14. Open Questions
+## 14. Decisions
 
-- Should `entrypoint.arguments` support environment variables from the host
-  environment, or only the sandbox variables defined in Section 8.1?
-- Should entrypoints be able to declare their own permission subsets?
-- Should `permissions` omission be allowed for packages that declare
-  `metadata/permissions.json` only?
+- Only the sandbox variables in Section 8.1 are expanded; host environment
+  variables are not available in v0.1.
+- Per-entrypoint permissions may only narrow the top-level permission set; they
+  cannot add permissions.
+- `metadata/permissions.json` remains supported and must agree with the manifest
+  when both are present.

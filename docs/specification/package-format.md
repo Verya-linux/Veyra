@@ -180,11 +180,62 @@ informational and **MUST NOT** affect verification.
 | `revision` | string | **MAY** | Source revision identifier |
 | `zstd_level` | integer | **MAY** | Zstandard compression level |
 | `reproducible` | boolean | **MAY** | Whether the builder claims byte-identical reproducibility |
+| `attestation` | string | **MAY** | Path to a build attestation file in the package |
 
 - A reader **MUST** ignore unknown fields in `build`.
 - `build` **MUST NOT** be used to make trust or compatibility decisions.
 - `build` **MUST** be covered by `checksums/sha256.json` and the signature
   statement like any other `vapp.json` content.
+
+#### Build attestation
+
+A package **MAY** include a build attestation at the path named by
+`build.attestation`. The attestation **MUST** be listed in
+`checksums/sha256.json`.
+
+```json
+{
+  "schema": "org.veyra.build-attestation.v1",
+  "subject": {
+    "id": "org.example.Editor",
+    "version": "1.0.0",
+    "vapp_sha256": "…"
+  },
+  "builder": "veyra-build 0.1.0",
+  "source": "https://example.org/editor.git",
+  "revision": "0123456789abcdef",
+  "materials": [
+    { "uri": "https://example.org/sdk.tar.zst", "sha256": "…" }
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "key_id": "…",
+    "signature": "…"
+  }
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `schema` | string | **MUST** | `org.veyra.build-attestation.v1` |
+| `subject` | object | **MUST** | The package the attestation describes |
+| `subject.vapp_sha256` | string | **MUST** | SHA-256 of `vapp.json` |
+| `builder` | string | **MUST** | Builder identity |
+| `source` | string | **MAY** | Source repository URL |
+| `revision` | string | **MAY** | Source revision |
+| `materials` | array of object | **MAY** | Build inputs with digests |
+| `signature` | object | **MUST** | Ed25519 signature over the JCS encoding of the attestation without `signature` |
+
+- A verifier **MAY** verify the attestation signature against a trusted builder
+  key.
+- Attestation verification is **informational** in v0.1: a missing or
+  unverifiable attestation **MUST NOT** by itself fail installation.
+- A verifier **MUST** reject an attestation whose `subject.vapp_sha256` does not
+  match the package.
+- The attestation **MUST NOT** be used to override any other verification step.
+- Build attestations are **OPTIONAL** for all packages in v0.1. A repository
+  **MAY** require them as a condition for accepting a package; that requirement
+  is repository policy, not a package format requirement.
 
 ---
 
@@ -420,6 +471,52 @@ of the signature statement, UTF-8 encoded.
 - A standalone package with an expired `validity` window **MAY** be run only after
   an explicit user confirmation that states the signature has expired.
 
+#### Revocation list
+
+A repository **MAY** publish a dedicated signed revocation list in addition to
+TUF targets. The list is a TUF target named `revocations.json`:
+
+```json
+{
+  "schema": "org.veyra.revocations.v1",
+  "updated": "2026-12-27T00:00:00Z",
+  "revoked_packages": [
+    { "id": "org.example.Editor", "version": "1.0.0", "sha256": "…", "reason": "compromised" }
+  ],
+  "revoked_keys": [
+    { "key_id": "…", "reason": "compromised" }
+  ]
+}
+```
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `schema` | string | **MUST** | `org.veyra.revocations.v1` |
+| `updated` | string | **MUST** | RFC 3339 timestamp |
+| `revoked_packages` | array of object | **MUST** | Revoked package digests |
+| `revoked_packages[].sha256` | string | **MUST** | SHA-256 of the revoked package file |
+| `revoked_packages[].reason` | string | **SHOULD** | `compromised`, `superseded`, or `withdrawn` |
+| `revoked_packages[].not_before` | string | **MAY** | RFC 3339 time from which the revocation is enforced |
+| `revoked_keys` | array of object | **MAY** | Revoked signing keys |
+| `revoked_keys[].key_id` | string | **MUST** | Revoked key identifier |
+| `revoked_keys[].reason` | string | **SHOULD** | `compromised` or `retired` |
+| `revoked_keys[].not_before` | string | **MAY** | RFC 3339 time from which the revocation is enforced |
+
+- The revocation list **MUST** be listed in TUF targets metadata with its SHA-256
+  digest; TUF targets is the signature of record.
+- A verifier **MUST** check the revocation list before installing or running a
+  package from that repository.
+- A revoked package digest **MUST** be rejected even if its signature is valid.
+- A revoked key **MUST NOT** be accepted for new signatures; packages already
+  installed and signed by that key **SHOULD** be reported to the user.
+- A revocation list **MUST NOT** be used to revoke packages from another
+  repository.
+- A revocation entry with `not_before` in the future is **staged**: the verifier
+  **MUST NOT** enforce it before that time, and **MUST** enforce it at or after
+  that time.
+- A staged revocation **MUST** be displayed to the user as "revocation scheduled"
+  when the affected package is used before `not_before`.
+
 ---
 
 ## 9. Distribution Forms
@@ -542,9 +639,10 @@ An implementation conforms to this specification if it:
 
 ---
 
-## 13. Open Questions
+## 13. Decisions
 
-- Should `build` metadata be verifiable against a published build attestation
-  (for example, SLSA provenance)?
-- Should revocation lists be distributed as a dedicated signed object in addition
-  to TUF targets?
+- Build attestations are optional in v0.1; a repository may require them by
+  policy.
+- Revocation lists support staged revocation through `not_before`.
+- `vapp.json` supports an optional `build` object; it is informational and never
+  affects verification.

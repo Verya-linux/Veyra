@@ -100,6 +100,12 @@ Rules:
   grant only to paths that exist and match.
 - A glob grant **MUST** be displayed to the user as the pattern plus a plain-language
   description of what it covers.
+- A glob grant **MUST** be limited to at most **1024 matched paths**. If a glob
+  matches more than 1024 paths, resolution **MUST** fail with a diagnostic and
+  the grant **MUST NOT** be applied.
+- The limit is a fixed constant in v0.1 and **MUST NOT** be configurable by an
+  application or repository. An administrator **MAY** raise it through the system
+  configuration; a raised limit **MUST** be reported in `veyr info`.
 
 ### 3.3 Display
 
@@ -270,6 +276,51 @@ A profile **MAY** reference other profiles to compose a permission set.
 - The fully resolved permission set **MUST** be displayed to the user before the
   profile is applied.
 
+#### Removing inherited permissions
+
+A profile **MAY** remove a permission inherited from a parent profile by setting
+it to `deny` explicitly.
+
+```json
+{
+  "name": "example.editor-lite",
+  "extends": ["editor"],
+  "permissions": {
+    "network": { "internet": "deny", "local_network": "deny" }
+  }
+}
+```
+
+- An explicit `deny` in the extending profile **MUST** override an inherited
+  `allow` or `ask`.
+- A profile **MUST NOT** remove a permission by omitting it; omission means
+  "inherit".
+- A profile **MUST NOT** remove a permission that the application declares as
+  required for its core function; such a profile **MUST** be rejected at
+  validation time.
+- A removed permission **MUST** be shown to the user as "Denied by profile".
+
+#### Required permissions
+
+A profile **MAY** mark a permission as `required` to prevent it from being
+removed by an extending profile.
+
+```json
+{
+  "name": "example.browser-lite",
+  "extends": ["browser"],
+  "required": ["network.internet"]
+}
+```
+
+- `required` **MUST** be an array of permission identifiers.
+- A permission listed in `required` **MUST NOT** be set to `deny` by an extending
+  profile; such a profile **MUST** be rejected at validation time.
+- A profile **MUST NOT** mark a permission as `required` that the application did
+  not declare.
+- A `required` permission **MUST** still be subject to the user's explicit
+  decision; `required` constrains profiles, not the user.
+
 ---
 
 ## 6. Presentation
@@ -300,6 +351,30 @@ Permissions **MUST** be presented in human-readable terms, not as raw identifier
 - When a live change cannot be applied, Veyra **MUST** report that the change
   takes effect at the next launch and **MUST NOT** claim it is already enforced.
 
+### 6.1 Live permission changes
+
+Live permission changes are performed through a new `veyr` invocation; there is
+no resident daemon and no control socket in v0.1.
+
+```
+veyr permission set org.example.Editor network.internet deny
+veyr permission list org.example.Editor
+```
+
+- A live change **MUST** be applied by the `veyr` process to the running
+  application's sandbox using the mechanisms in `execution.md`.
+- The `veyr` process **MUST** locate the running application through a per-user
+  runtime state directory; it **MUST NOT** require a daemon.
+- If the application is not running, the change **MUST** be recorded and applied
+  at the next launch.
+- A live change **MUST** be recorded in the permission state before it is
+  applied, so that a crash does not lose the user's decision.
+- A live change **MUST NOT** be applied to an application running in a different
+  user scope.
+- A control socket **MUST NOT** be opened in v0.1; adding one requires a
+  specification revision. Live changes are performed only through a new `veyr`
+  invocation.
+
 ---
 
 ## 7. Enforcement
@@ -329,10 +404,11 @@ An implementation conforms to this specification if it:
 
 ---
 
-## 9. Open Questions
+## 9. Decisions
 
-- Should glob grants be limited to a maximum number of matched paths?
-- Should live permission changes be exposed through a control socket or only
-  through a new `veyr` invocation?
-- Should profile composition support removal of a permission inherited from a
-  parent profile?
+- Glob grants are limited to 1024 matched paths; an administrator may raise the
+  limit through system configuration.
+- Live permission changes use a new `veyr` invocation; no control socket is
+  opened in v0.1.
+- Profiles may mark permissions as `required` to prevent removal by extending
+  profiles.
