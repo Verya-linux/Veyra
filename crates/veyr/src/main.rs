@@ -1,15 +1,20 @@
 //! `veyr` — the Veyra package manager CLI.
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use clap::{Parser, Subcommand};
 
 use veyra_core::error::{Result, VeyraError};
 use veyra_core::hash::sha256_file;
 use veyra_core::Scope;
+use veyra_manifest::permissions::Permissions;
+use veyra_manifest::{ApplicationManifest, ExecutionMode};
 use veyra_package::{Package, PackageKind, SignatureStatus};
-use veyra_storage::{InstalledApp, Storage};
+use veyra_runtime::{RuntimeBundle, RuntimeStore};
+use veyra_sandbox::{
+    inspect_host, parse_profile, ExecutionRequest, PortableProfile, SandboxEngine, SecurityState,
+};
+use veyra_storage::InstalledApp;
 
 #[derive(Parser)]
 #[command(name = "veyr", version, about = "Veyra package manager")]
@@ -41,6 +46,9 @@ enum Commands {
         /// Execution mode: sandbox or portable.
         #[arg(long)]
         mode: Option<String>,
+        /// Portable isolation profile: none, filesystem, network, or full.
+        #[arg(long)]
+        isolate: Option<String>,
         /// Entrypoint name.
         #[arg(long)]
         entrypoint: Option<String>,
@@ -93,10 +101,25 @@ enum Commands {
 
 #[derive(Subcommand)]
 enum RuntimeCommands {
+    /// List installed Runtimes.
     List,
+    /// Show information about an installed Runtime.
     Info { id: String },
-    Install { id: String },
-    Remove { id: String },
+    /// Install a Runtime from a .vrt bundle.
+    Install {
+        /// Path to the Runtime bundle.
+        bundle: PathBuf,
+    },
+    /// Remove an installed Runtime version.
+    Remove {
+        id: String,
+        version: String,
+        /// Remove even if an installed application references it.
+        #[arg(long)]
+        force: bool,
+    },
+    /// Verify an installed Runtime.
+    Verify { id: String, version: String },
 }
 
 #[derive(Subcommand)]
@@ -130,9 +153,17 @@ fn run(cli: Cli, scope: Scope) -> Result<()> {
         Commands::Run {
             target,
             mode,
+            isolate,
             entrypoint,
             args,
-        } => cmd_run(scope, &target, mode.as_deref(), entrypoint.as_deref(), &args),
+        } => cmd_run(
+            scope,
+            &target,
+            mode.as_deref(),
+            isolate.as_deref(),
+            entrypoint.as_deref(),
+            &args,
+        ),
         Commands::Info { target } => cmd_info(scope, &target),
         Commands::List => cmd_list(scope),
         Commands::Verify { target, key } => cmd_verify(scope, &target, &key),
@@ -186,11 +217,14 @@ fn cmd_run(
     scope: Scope,
     target: &str,
     mode: Option<&str>,
+    isolate: Option<&str>,
     entrypoint: Option<&str>,
     args: &[String],
 ) -> Result<()> {
+    let host = inspect_host();
     let path = Path::new(target);
-    if path.is_file() {
+
+    let (app_root, data_dir, manifest, permissions, temp_guard) = if path.is_file() {
         // Portable execution of a .vapp file.
         let package = Package::open(path)?;
         let content = package.extract_layers()?;
@@ -202,53 +236,154 @@ fn cmd_run(
             }
             std::fs::write(&dest, data).map_err(|e| VeyraError::Other(e.to_string()))?;
         }
-        let ep = package.manifest.select_entrypoint(entrypoint)?;
-        let command = temp.path().join(&ep.command);
-        return execute(&command, args, &package.manifest.id, &package.manifest.version, mode);
-    }
+        let data_dir = temp.path().join(".veyra-data");
+        std::fs::create_dir_all(&data_dir).map_err(|e| VeyraError::Other(e.to_string()))?;
+        let permissions = package.manifest.permissions.clone().unwrap_or_else(default_permissions);
+        (
+            temp.path().to_path_buf(),
+            data_dir,
+            package.manifest.clone(),
+            permissions,
+            Some(temp),
+        )
+    } else {
+        let app = InstalledApp::new(scope);
+        let deployment = app.current_deployment(target)?;
+        let manifest_path = deployment.dir.join("application.json");
+        let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| VeyraError::Io {
+            path: manifest_path.clone(),
+            source: e,
+        })?;
+        let manifest = ApplicationManifest::from_json(&manifest_bytes)?;
+        let data_dir = scope
+            .root()
+            .join("state")
+            .join("data")
+            .join(&manifest.id);
+        std::fs::create_dir_all(&data_dir).map_err(|e| VeyraError::Io {
+            path: data_dir.clone(),
+            source: e,
+        })?;
+        let permissions = manifest.permissions.clone().unwrap_or_else(default_permissions);
+        (
+            deployment.root(),
+            data_dir,
+            manifest,
+            permissions,
+            None,
+        )
+    };
 
-    let app = InstalledApp::new(scope);
-    let deployment = app.current_deployment(target)?;
-    let manifest_path = deployment.dir.join("application.json");
-    let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| VeyraError::Io {
-        path: manifest_path.clone(),
-        source: e,
-    })?;
-    let manifest = veyra_manifest::ApplicationManifest::from_json(&manifest_bytes)?;
     let ep = manifest.select_entrypoint(entrypoint)?;
-    let command = deployment.root().join(&ep.command);
-    execute(&command, args, &manifest.id, &manifest.version, mode)
-}
+    let mut effective_args = ep.arguments.clone().unwrap_or_default();
+    effective_args.extend(args.iter().cloned());
 
-fn execute(
-    command: &Path,
-    args: &[String],
-    id: &str,
-    version: &str,
-    mode: Option<&str>,
-) -> Result<()> {
-    if !command.is_file() {
-        return Err(VeyraError::AppNotFound(format!(
-            "entrypoint not found: {}",
-            command.display()
-        )));
+    let execution_mode = match mode {
+        Some("sandbox") => ExecutionMode::Sandbox,
+        Some("portable") => ExecutionMode::Portable,
+        Some(other) => {
+            return Err(VeyraError::ModeUnsupported(format!(
+                "unknown execution mode '{other}'; expected sandbox or portable"
+            )))
+        }
+        None => manifest.execution.default,
+    };
+
+    let portable_profile = match isolate {
+        Some(name) => {
+            let profile = parse_profile(name)?;
+            match profile {
+                veyra_sandbox::IsolationProfile::Builtin(p) => p,
+                veyra_sandbox::IsolationProfile::Repository { .. } => PortableProfile::None,
+            }
+        }
+        None => PortableProfile::None,
+    };
+
+    let request = ExecutionRequest {
+        app_root,
+        data_dir,
+        manifest: manifest.clone(),
+        permissions,
+        mode: execution_mode,
+        portable_profile,
+        runtime_modules: resolve_runtime_modules(scope, &manifest)?,
+        args: effective_args,
+        host,
+    };
+
+    let engine = SandboxEngine::new();
+    let plan = engine.plan(&request)?;
+    print_security_state(&plan.security_state);
+    for warning in &plan.warnings {
+        eprintln!("warning: {warning}");
     }
-    let effective_mode = mode.unwrap_or("sandbox");
-    if effective_mode == "sandbox" {
-        // Sandbox execution is implemented in Phase 4. Report the security
-        // state explicitly instead of silently ignoring the request.
-        eprintln!(
-            "warning: sandbox mechanisms are unavailable on this host; running {id} {version} unconfined"
-        );
-    }
-    let status = Command::new(command)
-        .args(args)
-        .status()
-        .map_err(|e| VeyraError::Other(format!("failed to execute {}: {e}", command.display())))?;
-    if !status.success() {
-        std::process::exit(status.code().unwrap_or(1));
+
+    let result = engine.execute(&request)?;
+    drop(temp_guard);
+    if !result.status.success() {
+        std::process::exit(result.status.code().unwrap_or(1));
     }
     Ok(())
+}
+
+fn default_permissions() -> Permissions {
+    Permissions {
+        schema: None,
+        network: Default::default(),
+        filesystem: Vec::new(),
+        display: Default::default(),
+        audio: None,
+        devices: Default::default(),
+        ipc: None,
+        process: None,
+    }
+}
+
+/// Resolve the Runtime required by a manifest and return the module
+/// directories to expose to the application.
+///
+/// Bundled Runtimes are not resolved here; they are part of the package
+/// content and are handled by the execution engine.
+fn resolve_runtime_modules(
+    scope: Scope,
+    manifest: &ApplicationManifest,
+) -> Result<Vec<PathBuf>> {
+    if manifest.runtime.mode == veyra_manifest::RuntimeMode::Bundled {
+        return Ok(Vec::new());
+    }
+    let store = RuntimeStore::new(scope);
+    let modules = manifest.runtime.modules.clone().unwrap_or_default();
+    let resolution = store.resolve(
+        &manifest.runtime.id,
+        &manifest.runtime.version,
+        &modules,
+    )?;
+    let mut dirs = Vec::new();
+    for module in &resolution.modules {
+        dirs.push(store.module_dir(
+            &resolution.runtime,
+            &resolution.descriptor.version,
+            module,
+        ));
+    }
+    Ok(dirs)
+}
+
+fn print_security_state(state: &SecurityState) {
+    let label = state.derived_label();
+    let mechanisms: Vec<String> = state
+        .mechanisms
+        .iter()
+        .map(|(name, s)| {
+            let status = match s {
+                veyra_sandbox::MechanismState::Available => "available",
+                veyra_sandbox::MechanismState::Unavailable => "unavailable",
+            };
+            format!("{name}={status}")
+        })
+        .collect();
+    eprintln!("security: {label} ({})", mechanisms.join(", "));
 }
 
 fn cmd_info(scope: Scope, target: &str) -> Result<()> {
@@ -280,6 +415,11 @@ fn cmd_info(scope: Scope, target: &str) -> Result<()> {
     println!("installed_at:  {}", deployment.manifest.installed_at);
     println!("files:         {}", deployment.files.files.len());
     println!("symlinks:      {}", deployment.files.symlinks.len());
+    let host = inspect_host();
+    println!(
+        "security:      {} (host)",
+        host.state.derived_label()
+    );
     Ok(())
 }
 
@@ -368,58 +508,74 @@ fn cmd_convert(input: &Path, to: &str, output: Option<&Path>) -> Result<()> {
 }
 
 fn cmd_runtime(scope: Scope, command: RuntimeCommands) -> Result<()> {
-    let storage = Storage::new(scope);
+    let store = RuntimeStore::new(scope);
     match command {
         RuntimeCommands::List => {
-            let dir = storage.runtimes_dir();
-            if !dir.is_dir() {
+            let runtimes = store.list()?;
+            if runtimes.is_empty() {
                 println!("no runtimes installed");
                 return Ok(());
             }
-            let mut found = false;
-            for entry in std::fs::read_dir(&dir).map_err(|e| VeyraError::Other(e.to_string()))? {
-                let entry = entry.map_err(|e| VeyraError::Other(e.to_string()))?;
-                let id = entry.file_name().to_string_lossy().to_string();
-                if let Ok(versions) = std::fs::read_dir(entry.path()) {
-                    for v in versions.flatten() {
-                        let name = v.file_name().to_string_lossy().to_string();
-                        if name.starts_with('.') || name == "current" {
-                            continue;
-                        }
-                        println!("{id} {name}");
-                        found = true;
-                    }
-                }
-            }
-            if !found {
-                println!("no runtimes installed");
+            for r in runtimes {
+                println!(
+                    "{} {} ({} modules, abi {} r{})",
+                    r.id,
+                    r.version,
+                    r.modules.len(),
+                    r.abi_family,
+                    r.abi_revision
+                );
             }
             Ok(())
         }
         RuntimeCommands::Info { id } => {
-            let dir = storage.runtimes_dir().join(&id);
-            if !dir.is_dir() {
+            let versions = store.list_versions(&id)?;
+            if versions.is_empty() {
                 return Err(VeyraError::RuntimeError(format!(
                     "runtime '{id}' is not installed"
                 )));
             }
             println!("runtime: {id}");
-            for entry in std::fs::read_dir(&dir).map_err(|e| VeyraError::Other(e.to_string()))? {
-                let entry = entry.map_err(|e| VeyraError::Other(e.to_string()))?;
-                let name = entry.file_name().to_string_lossy().to_string();
-                if name.starts_with('.') || name == "current" {
-                    continue;
-                }
-                println!("version: {name}");
+            for version in versions {
+                let descriptor = store.load_descriptor(&id, &version)?;
+                println!("version: {}", descriptor.version);
+                println!("  abi: {} r{} ({} >= {})", descriptor.abi.family, descriptor.abi.revision, descriptor.abi.libc, descriptor.abi.minimum_glibc);
+                println!("  modules: {}", descriptor.modules.join(", "));
             }
             Ok(())
         }
-        RuntimeCommands::Install { id } => Err(VeyraError::Other(format!(
-            "runtime install is not implemented in v0.1 (runtime: {id})"
-        ))),
-        RuntimeCommands::Remove { id } => Err(VeyraError::Other(format!(
-            "runtime remove is not implemented in v0.1 (runtime: {id})"
-        ))),
+        RuntimeCommands::Install { bundle } => {
+            let bytes = std::fs::read(&bundle).map_err(|source| VeyraError::Io {
+                path: bundle.clone(),
+                source,
+            })?;
+            let bundle = RuntimeBundle::from_bytes(&bytes)?;
+            let installed = store.install(&bundle)?;
+            println!(
+                "installed runtime {} {} ({} modules)",
+                installed.id,
+                installed.version,
+                installed.modules.len()
+            );
+            Ok(())
+        }
+        RuntimeCommands::Remove {
+            id,
+            version,
+            force,
+        } => {
+            let affected = store.remove(&id, &version, force)?;
+            println!("removed runtime {id} {version}");
+            if !affected.is_empty() {
+                println!("affected applications: {}", affected.join(", "));
+            }
+            Ok(())
+        }
+        RuntimeCommands::Verify { id, version } => {
+            store.verify(&id, &version)?;
+            println!("{id} {version}: ok");
+            Ok(())
+        }
     }
 }
 

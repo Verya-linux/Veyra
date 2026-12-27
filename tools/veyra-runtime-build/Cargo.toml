@@ -1,0 +1,16 @@
+[package]
+name = "veyra-runtime-build"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "veyra-runtime-build"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+veyra-core = { path = "../../crates/veyra-core" }
+veyra-runtime = { path = "../../crates/veyra-runtime" }

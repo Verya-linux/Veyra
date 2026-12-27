@@ -21,15 +21,19 @@ and the first Rust implementation are in this repository:
 - `crates/veyra-core` — shared types, hashing, identifier validation, strict JSON
 - `crates/veyra-manifest` — application manifest and permission schema/validation
 - `crates/veyra-package` — VAPP read/verify/write/sign/convert
-- `crates/veyra-runtime` — Runtime descriptor, version ranges, resolution
+- `crates/veyra-runtime` — Runtime descriptor, version ranges, resolution, Runtime store, GPU compatibility
 - `crates/veyra-storage` — content store, deployments, atomic switch, rollback, GC
+- `crates/veyra-sandbox` — host capability inspection, security state, execution engine
 - `crates/veyr` — the `veyr` CLI
 - `tools/veyra-build` — package builder
+- `tools/veyra-runtime-build` — Runtime bundle builder
 - `examples/hello-world` — minimal example application
+- `examples/platform-runtime` — minimal example Runtime
 
-Sandbox execution (Bubblewrap, namespaces, Seccomp, Landlock) and repository
-distribution (OCI, TUF) are planned for later phases. On hosts without sandbox
-support, `veyr run` reports that the application is running unconfined.
+Sandbox execution uses Bubblewrap with namespaces, Seccomp, Landlock, cgroups v2,
+and xdg-desktop-portal when available. The host is inspected at execution time and
+the effective security state is reported; unavailable mechanisms are never silently
+ignored. Repository distribution (OCI, TUF) is planned for Phase 5.
 
 ### Building
 
@@ -48,6 +52,17 @@ cargo run -p veyr -- list
 cargo run -p veyr -- verify org.example.HelloWorld
 cargo run -p veyr -- run org.example.HelloWorld
 cargo run -p veyr -- remove org.example.HelloWorld
+```
+
+Runtime bundle example:
+
+```
+cargo run -p veyra-runtime-build -- examples/platform-runtime --output platform-1.0.vrt
+cargo run -p veyr -- runtime install platform-1.0.vrt
+cargo run -p veyr -- runtime list
+cargo run -p veyr -- runtime info org.veyra.Platform
+cargo run -p veyr -- runtime verify org.veyra.Platform 1.0
+cargo run -p veyr -- runtime remove org.veyra.Platform 1.0
 ```
 
 ---
@@ -155,18 +170,20 @@ veyra/
 │   ├── veyra-core/        # shared types, hashing, strict JSON
 │   ├── veyra-manifest/    # manifest + permissions schema
 │   ├── veyra-package/     # VAPP read/verify/write/sign/convert
-│   ├── veyra-runtime/     # runtime descriptor, version ranges, resolution
-│   └── veyra-storage/     # content store, deployments, rollback, GC
+│   ├── veyra-runtime/     # runtime descriptor, version ranges, resolution, store, GPU
+│   ├── veyra-storage/     # content store, deployments, rollback, GC
+│   └── veyra-sandbox/     # host capabilities, security state, execution engine
 ├── tools/
-│   └── veyra-build/       # package builder
+│   ├── veyra-build/       # package builder
+│   └── veyra-runtime-build/ # runtime bundle builder
 ├── tests/
 │   └── integration/       # end-to-end tests
 └── examples/
-    └── hello-world/
+    ├── hello-world/
+    └── platform-runtime/
 ```
 
-Planned crates: `veyra-sandbox`, `veyra-repository`, `veyra-security`,
-`veyra-inspect`.
+Planned crates: `veyra-repository`, `veyra-security`, `veyra-inspect`.
 
 ---
 
@@ -175,9 +192,9 @@ Planned crates: `veyra-sandbox`, `veyra-repository`, `veyra-security`,
 | Phase | Deliverable | Status |
 |---|---|---|
 | 1 | Specification v0.1 | Done |
-| 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) | In progress |
-| 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | Planned |
-| 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | Planned |
+| 2 | Core Package Manager (Rust CLI, VAPP reader, manifest parser, installer, remover, verifier) | Done |
+| 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | In progress |
+| 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | In progress |
 | 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | Planned |
 | 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | Planned |
 

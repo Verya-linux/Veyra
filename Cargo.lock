@@ -765,6 +765,7 @@ dependencies = [
  "veyra-manifest",
  "veyra-package",
  "veyra-runtime",
+ "veyra-sandbox",
  "veyra-storage",
 ]
 
@@ -807,6 +808,7 @@ dependencies = [
  "veyra-manifest",
  "veyra-package",
  "veyra-runtime",
+ "veyra-sandbox",
  "veyra-storage",
 ]
 
@@ -850,8 +852,34 @@ dependencies = [
  "semver",
  "serde",
  "serde_json",
+ "tar",
+ "thiserror",
+ "time",
+ "veyra-core",
+ "veyra-storage",
+ "zstd",
+]
+
+[[package]]
+name = "veyra-runtime-build"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "veyra-core",
+ "veyra-runtime",
+]
+
+[[package]]
+name = "veyra-sandbox"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
  "thiserror",
  "veyra-core",
+ "veyra-manifest",
+ "veyra-runtime",
+ "veyra-storage",
 ]
 
 [[package]]

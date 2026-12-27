@@ -2,16 +2,22 @@
 //!
 //! Implements `docs/specification/runtime.md`.
 
+pub mod bundle;
+pub mod gpu;
 pub mod range;
 pub mod resolve;
+pub mod store;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use veyra_core::error::{Result, VeyraError};
 
+pub use bundle::RuntimeBundle;
+pub use gpu::{GpuCache, GpuCompatibility, HostGpuInfo};
 pub use range::VersionRange;
 pub use resolve::{Resolution, Resolver};
+pub use store::{InstalledRuntime, RuntimeStore};
 
 pub const RUNTIME_SCHEMA: &str = "org.veyra.runtime.v1";
 

@@ -21,3 +21,4 @@ veyra-package = { path = "../veyra-package" }
 veyra-runtime = { path = "../veyra-runtime" }
 veyra-storage = { path = "../veyra-storage" }
 tempfile.workspace = true
+veyra-sandbox = { path = "../veyra-sandbox" }

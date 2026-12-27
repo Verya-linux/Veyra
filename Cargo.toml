@@ -6,9 +6,11 @@ members = [
     "crates/veyra-package",
     "crates/veyra-runtime",
     "crates/veyra-storage",
+    "crates/veyra-sandbox",
     "crates/veyr",
     "tests/integration",
     "tools/veyra-build",
+    "tools/veyra-runtime-build",
 ]
 
 [workspace.package]

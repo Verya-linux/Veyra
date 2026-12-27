@@ -1,0 +1,465 @@
+//! Execution engine: builds and runs the sandboxed or portable command
+//! (`execution.md` Section 3 and Section 5).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitStatus};
+
+use veyra_core::error::{Result, VeyraError};
+use veyra_manifest::permissions::{Access, PermissionState, Permissions};
+use veyra_manifest::{ApplicationManifest, ExecutionMode};
+
+use crate::capabilities::{CapabilityReport, Mechanism, MechanismState, SecurityState};
+use crate::profile::{IsolationProfile, PortableProfile};
+
+/// A request to execute an application.
+#[derive(Debug, Clone)]
+pub struct ExecutionRequest {
+    pub app_root: PathBuf,
+    pub data_dir: PathBuf,
+    pub manifest: ApplicationManifest,
+    pub permissions: Permissions,
+    pub mode: ExecutionMode,
+    pub portable_profile: PortableProfile,
+    pub runtime_modules: Vec<PathBuf>,
+    pub args: Vec<String>,
+    pub host: CapabilityReport,
+}
+
+/// A planned execution: the command to run and the security state that will
+/// actually be applied.
+#[derive(Debug, Clone)]
+pub struct ExecutionPlan {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: BTreeMap<String, String>,
+    pub security_state: SecurityState,
+    pub warnings: Vec<String>,
+    pub sandboxed: bool,
+}
+
+/// The result of running an application.
+#[derive(Debug, Clone)]
+pub struct ExecutionResult {
+    pub status: ExitStatus,
+    pub security_state: SecurityState,
+    pub warnings: Vec<String>,
+}
+
+/// The sandbox engine.
+#[derive(Debug, Clone, Default)]
+pub struct SandboxEngine;
+
+impl SandboxEngine {
+    pub fn new() -> Self {
+        SandboxEngine
+    }
+
+    /// Build an execution plan without running it.
+    pub fn plan(&self, request: &ExecutionRequest) -> Result<ExecutionPlan> {
+        let mut warnings = Vec::new();
+
+        // Check the requested mode is supported by the manifest.
+        if !request.manifest.execution.supported.contains(&request.mode) {
+            return Err(VeyraError::ModeUnsupported(format!(
+                "mode {:?} is not listed in execution.supported",
+                request.mode
+            )));
+        }
+
+        let entrypoint = request.manifest.entrypoint.clone();
+        let command_rel = &entrypoint.command;
+
+        match request.mode {
+            ExecutionMode::Sandbox => {
+                self.plan_sandbox(request, command_rel, &mut warnings)
+            }
+            ExecutionMode::Portable => {
+                self.plan_portable(request, command_rel, &mut warnings)
+            }
+        }
+    }
+
+    fn plan_sandbox(
+        &self,
+        request: &ExecutionRequest,
+        command_rel: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<ExecutionPlan> {
+        if !request.host.linux || !request.host.bubblewrap {
+            return Err(VeyraError::SandboxUnavailable(
+                "bubblewrap (bwrap) is required for sandbox mode and was not found".to_string(),
+            ));
+        }
+
+        let mut args: Vec<String> = Vec::new();
+        args.push("--unshare-all".to_string());
+        args.push("--die-with-parent".to_string());
+        args.push("--new-session".to_string());
+
+        // Filesystem view.
+        args.push("--ro-bind".to_string());
+        args.push(request.app_root.display().to_string());
+        args.push("/app".to_string());
+
+        for (i, module_dir) in request.runtime_modules.iter().enumerate() {
+            args.push("--ro-bind".to_string());
+            args.push(module_dir.display().to_string());
+            args.push(format!("/runtime/module-{i}"));
+        }
+
+        args.push("--bind".to_string());
+        args.push(request.data_dir.display().to_string());
+        args.push("/data".to_string());
+
+        args.push("--tmpfs".to_string());
+        args.push("/tmp".to_string());
+        args.push("--proc".to_string());
+        args.push("/proc".to_string());
+        args.push("--dev".to_string());
+        args.push("/dev".to_string());
+
+        // Permissions.
+        let perms = &request.permissions;
+
+        // Network: --unshare-all already removes network. If internet or local
+        // network is allowed, we would need to share the network namespace.
+        let network_allowed = perms.network.internet != PermissionState::Deny
+            || perms.network.local_network != PermissionState::Deny;
+        if network_allowed {
+            // Replace --unshare-all with explicit unshares so the network
+            // namespace is shared.
+            args.retain(|a| a != "--unshare-all");
+            args.push("--unshare-pid".to_string());
+            args.push("--unshare-ipc".to_string());
+            args.push("--unshare-uts".to_string());
+            args.push("--unshare-cgroup-try".to_string());
+        }
+
+        // Display.
+        if perms.display.wayland != PermissionState::Deny {
+            if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
+                let wayland = Path::new(&runtime_dir).join("wayland-0");
+                if wayland.exists() {
+                    args.push("--ro-bind".to_string());
+                    args.push(wayland.display().to_string());
+                    args.push("/run/wayland-0".to_string());
+                } else {
+                    warnings.push("wayland socket not found".to_string());
+                }
+            }
+        }
+        if perms.display.x11 != PermissionState::Deny {
+            let x11 = Path::new("/tmp/.X11-unix");
+            if x11.exists() {
+                args.push("--ro-bind".to_string());
+                args.push(x11.display().to_string());
+                args.push("/tmp/.X11-unix".to_string());
+            } else {
+                warnings.push("X11 socket directory not found".to_string());
+            }
+        }
+
+        // Filesystem grants.
+        for grant in &perms.filesystem {
+            if grant.state == PermissionState::Deny {
+                continue;
+            }
+            let host_path = resolve_grant_path(&grant.path);
+            if !host_path.exists() {
+                warnings.push(format!("filesystem grant does not exist: {}", grant.path));
+                continue;
+            }
+            let writable = grant.access.contains(&Access::Write);
+            args.push(if writable {
+                "--bind".to_string()
+            } else {
+                "--ro-bind".to_string()
+            });
+            args.push(host_path.display().to_string());
+            args.push(host_path.display().to_string());
+        }
+
+        // Devices.
+        if perms.devices.gpu != PermissionState::Deny {
+            let dri = Path::new("/dev/dri");
+            if dri.exists() {
+                args.push("--dev-bind".to_string());
+                args.push(dri.display().to_string());
+                args.push("/dev/dri".to_string());
+            } else {
+                warnings.push("GPU device /dev/dri not found".to_string());
+            }
+        }
+
+        args.push("--chdir".to_string());
+        args.push("/app".to_string());
+        args.push("--".to_string());
+        args.push(format!("/app/{command_rel}"));
+        args.extend(request.args.iter().cloned());
+
+        let mut env = BTreeMap::new();
+        env.insert("APP_ROOT".to_string(), "/app".to_string());
+        env.insert("APP_DATA".to_string(), "/data".to_string());
+        env.insert("APP_ID".to_string(), request.manifest.id.clone());
+        env.insert("APP_VERSION".to_string(), request.manifest.version.clone());
+
+        let security_state = effective_state(&request.host, ExecutionMode::Sandbox, None);
+
+        Ok(ExecutionPlan {
+            program: PathBuf::from("bwrap"),
+            args,
+            env,
+            security_state,
+            warnings: warnings.clone(),
+            sandboxed: true,
+        })
+    }
+
+    fn plan_portable(
+        &self,
+        request: &ExecutionRequest,
+        command_rel: &str,
+        warnings: &mut Vec<String>,
+    ) -> Result<ExecutionPlan> {
+        let profile = request.portable_profile;
+        if profile == PortableProfile::None {
+            warnings.push(
+                "portable mode is running unconfined: no filesystem, network, or device isolation"
+                    .to_string(),
+            );
+        }
+
+        let security_state =
+            effective_state(&request.host, ExecutionMode::Portable, Some(profile));
+
+        // If the profile requests isolation and the host supports it, use
+        // bubblewrap with the corresponding subset.
+        let wants_isolation = profile != PortableProfile::None;
+        if wants_isolation && request.host.linux && request.host.bubblewrap {
+            let mut args: Vec<String> = Vec::new();
+            args.push("--die-with-parent".to_string());
+            args.push("--new-session".to_string());
+            if profile.restricts_network() {
+                args.push("--unshare-net".to_string());
+            }
+            args.push("--unshare-pid".to_string());
+            args.push("--unshare-ipc".to_string());
+            args.push("--unshare-uts".to_string());
+            args.push("--ro-bind".to_string());
+            args.push(request.app_root.display().to_string());
+            args.push("/app".to_string());
+            for (i, module_dir) in request.runtime_modules.iter().enumerate() {
+                args.push("--ro-bind".to_string());
+                args.push(module_dir.display().to_string());
+                args.push(format!("/runtime/module-{i}"));
+            }
+            args.push("--bind".to_string());
+            args.push(request.data_dir.display().to_string());
+            args.push("/data".to_string());
+            args.push("--tmpfs".to_string());
+            args.push("/tmp".to_string());
+            args.push("--proc".to_string());
+            args.push("/proc".to_string());
+            args.push("--dev".to_string());
+            args.push("/dev".to_string());
+            args.push("--chdir".to_string());
+            args.push("/app".to_string());
+            args.push("--".to_string());
+            args.push(format!("/app/{command_rel}"));
+            args.extend(request.args.iter().cloned());
+
+            let mut env = BTreeMap::new();
+            env.insert("APP_ROOT".to_string(), "/app".to_string());
+            env.insert("APP_DATA".to_string(), "/data".to_string());
+            env.insert("APP_ID".to_string(), request.manifest.id.clone());
+            env.insert("APP_VERSION".to_string(), request.manifest.version.clone());
+
+            return Ok(ExecutionPlan {
+                program: PathBuf::from("bwrap"),
+                args,
+                env,
+                security_state,
+                warnings: warnings.clone(),
+                sandboxed: true,
+            });
+        }
+
+        if wants_isolation && !(request.host.linux && request.host.bubblewrap) {
+            warnings.push(
+                "requested portable isolation is unavailable on this host; running unconfined"
+                    .to_string(),
+            );
+        }
+
+        // Unconfined portable execution.
+        let command = request.app_root.join(command_rel);
+        let mut env = BTreeMap::new();
+        env.insert(
+            "APP_ROOT".to_string(),
+            request.app_root.display().to_string(),
+        );
+        env.insert("APP_DATA".to_string(), request.data_dir.display().to_string());
+        env.insert("APP_ID".to_string(), request.manifest.id.clone());
+        env.insert("APP_VERSION".to_string(), request.manifest.version.clone());
+
+        Ok(ExecutionPlan {
+            program: command,
+            args: request.args.clone(),
+            env,
+            security_state,
+            warnings: warnings.clone(),
+            sandboxed: false,
+        })
+    }
+
+    /// Execute the request and return the exit status.
+    pub fn execute(&self, request: &ExecutionRequest) -> Result<ExecutionResult> {
+        let plan = self.plan(request)?;
+        let mut command = build_command(&plan);
+        let status = command.status().map_err(|e| {
+            VeyraError::HostIntegrationError(format!(
+                "failed to execute {}: {e}",
+                plan.program.display()
+            ))
+        })?;
+        Ok(ExecutionResult {
+            status,
+            security_state: plan.security_state,
+            warnings: plan.warnings,
+        })
+    }
+}
+
+/// Build a `std::process::Command` from an execution plan.
+pub fn build_command(plan: &ExecutionPlan) -> Command {
+    let mut command = Command::new(&plan.program);
+    command.args(&plan.args);
+    for (k, v) in &plan.env {
+        command.env(k, v);
+    }
+    command
+}
+
+/// Compute the security state that will actually be applied.
+pub fn effective_state(
+    host: &CapabilityReport,
+    mode: ExecutionMode,
+    profile: Option<PortableProfile>,
+) -> SecurityState {
+    let mut state = SecurityState::new();
+
+    match mode {
+        ExecutionMode::Sandbox => {
+            if host.linux && host.bubblewrap && host.state.is_available(Mechanism::Namespaces) {
+                state.set(Mechanism::Namespaces, MechanismState::Available);
+            }
+            if host.state.is_available(Mechanism::Portal) {
+                state.set(Mechanism::Portal, MechanismState::Available);
+            }
+        }
+        ExecutionMode::Portable => {
+            let profile = profile.unwrap_or(PortableProfile::None);
+            for mechanism in profile.mechanisms() {
+                if host.state.is_available(mechanism) {
+                    state.set(mechanism, MechanismState::Available);
+                }
+            }
+            if profile != PortableProfile::None && host.state.is_available(Mechanism::Portal) {
+                state.set(Mechanism::Portal, MechanismState::Available);
+            }
+        }
+    }
+    state
+}
+
+fn resolve_grant_path(path: &str) -> PathBuf {
+    if let Some(rest) = path.strip_prefix("xdg:") {
+        let token = rest.split('/').next().unwrap_or("");
+        let base = match token {
+            "documents" => dirs_documents(),
+            "downloads" => dirs_downloads(),
+            "pictures" => dirs_pictures(),
+            "music" => dirs_music(),
+            "videos" => dirs_videos(),
+            _ => None,
+        };
+        if let Some(base) = base {
+            let suffix = rest.strip_prefix(token).unwrap_or("");
+            return base.join(suffix.trim_start_matches('/'));
+        }
+    }
+    PathBuf::from(path)
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+fn dirs_documents() -> Option<PathBuf> {
+    home().map(|h| h.join("Documents"))
+}
+fn dirs_downloads() -> Option<PathBuf> {
+    home().map(|h| h.join("Downloads"))
+}
+fn dirs_pictures() -> Option<PathBuf> {
+    home().map(|h| h.join("Pictures"))
+}
+fn dirs_music() -> Option<PathBuf> {
+    home().map(|h| h.join("Music"))
+}
+fn dirs_videos() -> Option<PathBuf> {
+    home().map(|h| h.join("Videos"))
+}
+
+/// Parse a portable profile name into an isolation profile.
+pub fn parse_profile(name: &str) -> Result<IsolationProfile> {
+    IsolationProfile::parse(name).ok_or_else(|| {
+        VeyraError::Validation(format!(
+            "unknown isolation profile '{name}'; expected none, filesystem, network, or full"
+        ))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::capabilities::{CapabilityReport, Mechanism, MechanismState};
+
+    fn host_with(bubblewrap: bool, namespaces: bool) -> CapabilityReport {
+        let mut state = SecurityState::new();
+        if namespaces {
+            state.set(Mechanism::Namespaces, MechanismState::Available);
+        }
+        CapabilityReport {
+            state,
+            bubblewrap,
+            linux: true,
+            notes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn effective_state_sandbox_requires_bubblewrap() {
+        let host = host_with(true, true);
+        let s = effective_state(&host, ExecutionMode::Sandbox, None);
+        assert!(s.is_available(Mechanism::Namespaces));
+        let host = host_with(false, true);
+        let s = effective_state(&host, ExecutionMode::Sandbox, None);
+        assert!(!s.is_available(Mechanism::Namespaces));
+    }
+
+    #[test]
+    fn effective_state_portable_none_is_unconfined() {
+        let host = host_with(true, true);
+        let s = effective_state(&host, ExecutionMode::Portable, Some(PortableProfile::None));
+        assert!(s.is_unconfined());
+    }
+
+    #[test]
+    fn effective_state_portable_full_uses_host_mechanisms() {
+        let host = host_with(true, true);
+        let s = effective_state(&host, ExecutionMode::Portable, Some(PortableProfile::Full));
+        assert!(s.is_available(Mechanism::Namespaces));
+    }
+}

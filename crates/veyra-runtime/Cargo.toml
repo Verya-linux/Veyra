@@ -12,3 +12,7 @@ serde_json.workspace = true
 semver.workspace = true
 thiserror.workspace = true
 veyra-core = { path = "../veyra-core" }
+veyra-storage = { path = "../veyra-storage" }
+tar.workspace = true
+zstd.workspace = true
+time.workspace = true
