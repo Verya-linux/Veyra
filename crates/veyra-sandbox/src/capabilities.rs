@@ -129,30 +129,21 @@ pub fn inspect_host() -> CapabilityReport {
         let linux = true;
         let bubblewrap = find_in_path("bwrap");
 
-        // Namespaces: check that unprivileged user namespaces are permitted.
-        // Ubuntu 24.04+ restricts them via AppArmor by default, which makes
-        // bubblewrap fail even when the sysctl is enabled.
-        let userns_ok = std::fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
-            .map(|s| s.trim() == "1")
-            .unwrap_or(true);
-        let apparmor_restrict = std::fs::read_to_string(
-            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
-        )
-        .map(|s| s.trim() == "1")
-        .unwrap_or(false);
-        let namespaces = bubblewrap && userns_ok && !apparmor_restrict;
+        // Namespaces: probe bubblewrap directly. This accounts for kernel
+        // settings, AppArmor restrictions, and container environments where
+        // the sysctl may not reflect what bwrap can actually do.
+        let namespaces = bubblewrap && bubblewrap_works();
         if namespaces {
             state.set(Mechanism::Namespaces, MechanismState::Available);
         } else if !bubblewrap {
             notes.push("bubblewrap (bwrap) not found in PATH".to_string());
-        } else if apparmor_restrict {
+        } else {
             notes.push(
-                "unprivileged user namespaces are restricted by AppArmor \
-                 (kernel.apparmor_restrict_unprivileged_userns=1)"
+                "bubblewrap cannot create an unprivileged namespace on this host \
+                 (check kernel.unprivileged_userns_clone and \
+                 kernel.apparmor_restrict_unprivileged_userns)"
                     .to_string(),
             );
-        } else {
-            notes.push("unprivileged user namespaces are disabled".to_string());
         }
 
         // Seccomp: check the kernel config or the seccomp syscall availability.
@@ -234,6 +225,24 @@ fn find_in_path(name: &str) -> bool {
             }
         }
     }
+    false
+}
+
+/// Probe whether bubblewrap can actually create an unprivileged namespace.
+#[cfg(target_os = "linux")]
+fn bubblewrap_works() -> bool {
+    std::process::Command::new("bwrap")
+        .args(["--unshare-all", "--ro-bind", "/", "/", "--", "/bin/true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+fn bubblewrap_works() -> bool {
     false
 }
 

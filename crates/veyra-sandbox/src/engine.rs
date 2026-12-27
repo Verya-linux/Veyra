@@ -166,29 +166,18 @@ impl SandboxEngine {
             args.push("--unshare-cgroup-try".to_string());
         }
 
-        // Display.
-        if perms.display.wayland != PermissionState::Deny {
-            if let Ok(runtime_dir) = std::env::var("XDG_RUNTIME_DIR") {
-                let wayland = Path::new(&runtime_dir).join("wayland-0");
-                if wayland.exists() {
-                    args.push("--ro-bind".to_string());
-                    args.push(wayland.display().to_string());
-                    args.push("/run/wayland-0".to_string());
-                } else {
-                    warnings.push("wayland socket not found".to_string());
-                }
-            }
-        }
-        if perms.display.x11 != PermissionState::Deny {
-            let x11 = Path::new("/tmp/.X11-unix");
-            if x11.exists() {
-                args.push("--ro-bind".to_string());
-                args.push(x11.display().to_string());
-                args.push("/tmp/.X11-unix".to_string());
+        // Display, audio, D-Bus, portal, and camera/USB host integration.
+        let host_integration = crate::host::HostIntegration::resolve(perms);
+        for (host_path, sandbox_path, writable) in &host_integration.binds {
+            args.push(if *writable {
+                "--bind".to_string()
             } else {
-                warnings.push("X11 socket directory not found".to_string());
-            }
+                "--ro-bind".to_string()
+            });
+            args.push(host_path.display().to_string());
+            args.push(sandbox_path.clone());
         }
+        warnings.extend(host_integration.warnings.iter().cloned());
 
         // Filesystem grants.
         for grant in &perms.filesystem {
@@ -277,6 +266,9 @@ impl SandboxEngine {
         env.insert("APP_DATA".to_string(), "/data".to_string());
         env.insert("APP_ID".to_string(), request.manifest.id.clone());
         env.insert("APP_VERSION".to_string(), request.manifest.version.clone());
+        for (key, value) in &host_integration.env {
+            env.insert(key.clone(), value.clone());
+        }
 
         let security_state = effective_state(&request.host, ExecutionMode::Sandbox, None);
 
@@ -662,12 +654,15 @@ fn build_landlock_rules(request: &ExecutionRequest) -> LandlockRules {
     // /proc and /dev are needed by most applications.
     rules.ro.push("/proc".to_string());
     rules.ro.push("/dev".to_string());
-    // Display sockets.
-    if request.permissions.display.wayland != PermissionState::Deny {
-        rules.ro.push("/run/wayland-0".to_string());
-    }
-    if request.permissions.display.x11 != PermissionState::Deny {
-        rules.ro.push("/tmp/.X11-unix".to_string());
+    // Display, audio, D-Bus, portal, and device paths exposed by host
+    // integration are allowed read-only (or read-write for devices).
+    let host_integration = crate::host::HostIntegration::resolve(&request.permissions);
+    for (_, sandbox_path, writable) in &host_integration.binds {
+        if *writable {
+            rules.rw.push(sandbox_path.clone());
+        } else {
+            rules.ro.push(sandbox_path.clone());
+        }
     }
     // Filesystem grants.
     for grant in &request.permissions.filesystem {

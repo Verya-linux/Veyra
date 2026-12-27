@@ -257,6 +257,31 @@ directory unless granted.
 - D-Bus access **MUST** be scoped to the names the application declares.
 - The session bus **MUST NOT** be exposed wholesale.
 
+### 4.4 Audio
+
+- Audio playback and recording are separate permissions.
+- When either is granted, Veyra binds the host PipeWire socket
+  (`$XDG_RUNTIME_DIR/pipewire-0`) into the sandbox and sets
+  `PIPEWIRE_RUNTIME_DIR`.
+- When the PulseAudio compatibility socket exists, it is bound as well.
+- When recording is denied, the application is granted playback only and Veyra
+  reports that recording is not available.
+
+### 4.5 Devices
+
+- Camera access binds `/dev/video*` devices into the sandbox.
+- USB access binds `/dev/bus/usb`.
+- GPU access binds `/dev/dri` and is subject to the compatibility check in
+  Section 4.2.
+- If a requested device is not present on the host, Veyra reports a warning and
+  does not silently pretend the device is available.
+
+### 4.6 Portal
+
+- When the host provides xdg-desktop-portal and the application declares D-Bus
+  access, Veyra exposes the portal service name to the application.
+- File access through the portal is preferred over direct filesystem grants.
+
 ---
 
 ## 5. Execution Lifecycle

@@ -38,10 +38,13 @@ Sandbox execution uses Bubblewrap with namespaces, Seccomp, Landlock, cgroups v2
 and xdg-desktop-portal when available. Seccomp filters are passed to Bubblewrap via
 `--seccomp`; Landlock rules are applied by `veyra-sandbox-helper` inside the
 sandbox; cgroups v2 limits use `systemd-run --user --scope` or a delegated cgroup
-directory. The host is inspected at execution time and the effective security state
-(S0–S4) is reported; unavailable mechanisms are never silently ignored. Repository
-distribution uses OCI Image Layout with TUF metadata (root, targets, snapshot,
-timestamp) and Ed25519 signatures.
+directory. Host integration binds Wayland/X11 sockets, PipeWire audio, D-Bus,
+the desktop portal, and camera/USB devices according to the declared permissions,
+and sets the corresponding environment variables. The host is inspected at
+execution time and the effective security state (S0–S4) is reported; unavailable
+mechanisms are never silently ignored. Repository distribution uses OCI Image
+Layout with TUF metadata (root, targets, snapshot, timestamp) and Ed25519
+signatures.
 
 ### Building
 

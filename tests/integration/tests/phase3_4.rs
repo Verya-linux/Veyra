@@ -400,3 +400,89 @@ fn seccomp_filter_blocks_expected_syscalls() {
     assert!(filter.instruction_count() > 10);
     assert_eq!(filter.bytes().len() % 8, 0);
 }
+
+#[test]
+fn sandbox_plan_sets_display_env_when_granted() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut perms = permissions();
+    perms.display.wayland = PermissionState::Allow;
+    perms.display.x11 = PermissionState::Allow;
+    let request = ExecutionRequest {
+        app_root: temp.path().to_path_buf(),
+        data_dir: temp.path().to_path_buf(),
+        manifest: manifest(),
+        permissions: perms,
+        mode: ExecutionMode::Sandbox,
+        portable_profile: PortableProfile::None,
+        runtime_modules: Vec::new(),
+        args: Vec::new(),
+        host: host(true, true),
+    };
+    let plan = SandboxEngine::new().plan(&request).unwrap();
+    // The test host may not have a Wayland/X11 socket; the plan must still
+    // either bind the socket or emit a warning, never silently drop it.
+    let has_wayland = plan.env.contains_key("WAYLAND_DISPLAY")
+        || plan.warnings.iter().any(|w| w.contains("wayland") || w.contains("XDG_RUNTIME_DIR"));
+    let has_x11 = plan.env.contains_key("DISPLAY")
+        || plan.warnings.iter().any(|w| w.contains("X11"));
+    assert!(has_wayland, "wayland permission must be handled");
+    assert!(has_x11, "x11 permission must be handled");
+}
+
+#[test]
+fn sandbox_plan_handles_audio_and_dbus_permissions() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut perms = permissions();
+    perms.audio = Some(veyra_manifest::permissions::AudioPermissions {
+        playback: PermissionState::Allow,
+        recording: PermissionState::Deny,
+    });
+    perms.ipc = Some(veyra_manifest::permissions::IpcPermissions {
+        dbus: vec!["org.freedesktop.portal.Desktop".to_string()],
+        unix_socket: Vec::new(),
+    });
+    let request = ExecutionRequest {
+        app_root: temp.path().to_path_buf(),
+        data_dir: temp.path().to_path_buf(),
+        manifest: manifest(),
+        permissions: perms,
+        mode: ExecutionMode::Sandbox,
+        portable_profile: PortableProfile::None,
+        runtime_modules: Vec::new(),
+        args: Vec::new(),
+        host: host(true, true),
+    };
+    let plan = SandboxEngine::new().plan(&request).unwrap();
+    let audio_handled = plan.env.contains_key("PIPEWIRE_RUNTIME_DIR")
+        || plan.warnings.iter().any(|w| w.contains("pipewire") || w.contains("audio") || w.contains("XDG_RUNTIME_DIR"));
+    let dbus_handled = plan.env.contains_key("DBUS_SESSION_BUS_ADDRESS")
+        || plan.warnings.iter().any(|w| w.contains("D-Bus") || w.contains("DBUS_SESSION_BUS_ADDRESS"));
+    assert!(audio_handled, "audio permission must be handled");
+    assert!(dbus_handled, "dbus permission must be handled");
+}
+
+#[test]
+fn sandbox_plan_handles_camera_and_usb_permissions() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut perms = permissions();
+    perms.devices.camera = PermissionState::Allow;
+    perms.devices.usb = PermissionState::Allow;
+    let request = ExecutionRequest {
+        app_root: temp.path().to_path_buf(),
+        data_dir: temp.path().to_path_buf(),
+        manifest: manifest(),
+        permissions: perms,
+        mode: ExecutionMode::Sandbox,
+        portable_profile: PortableProfile::None,
+        runtime_modules: Vec::new(),
+        args: Vec::new(),
+        host: host(true, true),
+    };
+    let plan = SandboxEngine::new().plan(&request).unwrap();
+    let camera_handled = plan.args.iter().any(|a| a.contains("/dev/video"))
+        || plan.warnings.iter().any(|w| w.contains("camera"));
+    let usb_handled = plan.args.iter().any(|a| a.contains("/dev/bus/usb"))
+        || plan.warnings.iter().any(|w| w.contains("USB"));
+    assert!(camera_handled, "camera permission must be handled");
+    assert!(usb_handled, "usb permission must be handled");
+}

@@ -432,6 +432,25 @@ fn resolve_runtime_modules(
         &manifest.runtime.version,
         &modules,
     )?;
+
+    // Check host GPU driver compatibility against the Runtime's declared
+    // requirements (`execution.md` Section 4.2).
+    if let Some(requirements) = &resolution.descriptor.host_requirements {
+        let host_gpu = veyra_runtime::gpu::inspect_host();
+        let cache = veyra_runtime::GpuCache::new(scope.state_dir());
+        let key = veyra_runtime::gpu::cache_key(&host_gpu, &resolution.descriptor);
+        let compatibility = cache.get(&key).unwrap_or_else(|| {
+            let result = veyra_runtime::gpu::check(requirements, &host_gpu);
+            let _ = cache.put(&key, &result);
+            result
+        });
+        if !compatibility.compatible {
+            for diagnostic in &compatibility.diagnostics {
+                eprintln!("warning: GPU compatibility: {diagnostic}");
+            }
+        }
+    }
+
     let mut dirs = Vec::new();
     for module in &resolution.modules {
         dirs.push(store.module_dir(
