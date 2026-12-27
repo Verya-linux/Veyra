@@ -24,6 +24,7 @@ and the Rust implementation through Phase 6 are in this repository:
 - `crates/veyra-runtime` — Runtime descriptor, version ranges, resolution, Runtime store, GPU compatibility
 - `crates/veyra-storage` — content store, deployments, atomic switch, rollback, GC
 - `crates/veyra-sandbox` — host capability inspection, security state, execution engine
+- `crates/veyra-sandbox-helper` — Landlock ruleset helper executed inside the sandbox
 - `crates/veyra-repository` — OCI Image Layout, TUF metadata, repository client
 - `crates/veyra-security` — permission profiles, human-readable presentation, trust evaluation
 - `crates/veyr` — the `veyr` CLI
@@ -34,10 +35,13 @@ and the Rust implementation through Phase 6 are in this repository:
 - `examples/hello-world` — minimal example application
 
 Sandbox execution uses Bubblewrap with namespaces, Seccomp, Landlock, cgroups v2,
-and xdg-desktop-portal when available. The host is inspected at execution time and
-the effective security state is reported; unavailable mechanisms are never silently
-ignored. Repository distribution uses OCI Image Layout with TUF metadata
-(root, targets, snapshot, timestamp) and Ed25519 signatures.
+and xdg-desktop-portal when available. Seccomp filters are passed to Bubblewrap via
+`--seccomp`; Landlock rules are applied by `veyra-sandbox-helper` inside the
+sandbox; cgroups v2 limits use `systemd-run --user --scope` or a delegated cgroup
+directory. The host is inspected at execution time and the effective security state
+(S0–S4) is reported; unavailable mechanisms are never silently ignored. Repository
+distribution uses OCI Image Layout with TUF metadata (root, targets, snapshot,
+timestamp) and Ed25519 signatures.
 
 ### Building
 
@@ -220,6 +224,7 @@ veyra/
 │   ├── veyra-runtime/     # runtime descriptor, version ranges, resolution, store, GPU
 │   ├── veyra-storage/     # content store, deployments, rollback, GC
 │   ├── veyra-sandbox/     # host capabilities, security state, execution engine
+│   ├── veyra-sandbox-helper/ # Landlock ruleset helper
 │   ├── veyra-repository/  # OCI layout, TUF metadata, repository client
 │   └── veyra-security/    # permission profiles, presentation, trust evaluation
 ├── tools/

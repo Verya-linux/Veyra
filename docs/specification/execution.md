@@ -295,8 +295,12 @@ Portable execution (`.vapp` without installation) **MUST**:
 ## 7. Resource Control
 
 - cgroups v2 **MAY** be used to limit CPU, memory, and process count.
-- Resource limits **MUST** be declared in the permission policy if they are
-  enforced.
+- Resource limits **MUST** be declared in the manifest's `resources` object
+  (`manifest.md` Section 10.4) if they are enforced.
+- On systemd hosts, Veyra applies limits with a transient user scope
+  (`systemd-run --user --scope` with `MemoryMax`, `TasksMax`, `CPUQuota`).
+- When no systemd user manager is available, Veyra creates a cgroup directory
+  under the delegated user cgroup and attaches the child process to it.
 - If cgroups v2 is unavailable, resource limits **MUST NOT** be silently dropped;
   the reduced security state **MUST** be reported.
 

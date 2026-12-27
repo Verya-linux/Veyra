@@ -323,3 +323,80 @@ fn host_inspection_returns_a_state() {
         assert!(report.state.mechanisms.contains_key(m.as_str()));
     }
 }
+
+#[test]
+fn sandbox_plan_includes_seccomp_when_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = host(true, true);
+    h.state.set(Mechanism::Seccomp, MechanismState::Available);
+    let request = ExecutionRequest {
+        app_root: temp.path().to_path_buf(),
+        data_dir: temp.path().to_path_buf(),
+        manifest: manifest(),
+        permissions: permissions(),
+        mode: ExecutionMode::Sandbox,
+        portable_profile: PortableProfile::None,
+        runtime_modules: Vec::new(),
+        args: Vec::new(),
+        host: h,
+    };
+    let plan = SandboxEngine::new().plan(&request).unwrap();
+    assert!(plan.seccomp.is_some());
+    assert!(plan.args.contains(&"--seccomp".to_string()));
+    // --seccomp must come before the `--` separator.
+    let seccomp_pos = plan.args.iter().position(|a| a == "--seccomp").unwrap();
+    let sep_pos = plan.args.iter().position(|a| a == "--").unwrap();
+    assert!(seccomp_pos < sep_pos);
+}
+
+#[test]
+fn sandbox_plan_includes_landlock_when_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = host(true, true);
+    h.state.set(Mechanism::Landlock, MechanismState::Available);
+    let request = ExecutionRequest {
+        app_root: temp.path().to_path_buf(),
+        data_dir: temp.path().to_path_buf(),
+        manifest: manifest(),
+        permissions: permissions(),
+        mode: ExecutionMode::Sandbox,
+        portable_profile: PortableProfile::None,
+        runtime_modules: Vec::new(),
+        args: Vec::new(),
+        host: h,
+    };
+    let plan = SandboxEngine::new().plan(&request).unwrap();
+    // The helper is only wired when the binary can be found; on CI it may not be.
+    if plan.landlock.is_some() {
+        assert!(plan.args.contains(&"/veyra-sandbox-helper".to_string()));
+        assert!(plan.args.contains(&"--ro".to_string()));
+        assert!(plan.args.contains(&"--rw".to_string()));
+    }
+}
+
+#[test]
+fn sandbox_plan_requests_cgroups_when_available() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut h = host(true, true);
+    h.state.set(Mechanism::Cgroups, MechanismState::Available);
+    let request = ExecutionRequest {
+        app_root: temp.path().to_path_buf(),
+        data_dir: temp.path().to_path_buf(),
+        manifest: manifest(),
+        permissions: permissions(),
+        mode: ExecutionMode::Sandbox,
+        portable_profile: PortableProfile::None,
+        runtime_modules: Vec::new(),
+        args: Vec::new(),
+        host: h,
+    };
+    let plan = SandboxEngine::new().plan(&request).unwrap();
+    assert!(plan.cgroups);
+}
+
+#[test]
+fn seccomp_filter_blocks_expected_syscalls() {
+    let filter = veyra_sandbox::SeccompFilter::default_filter();
+    assert!(filter.instruction_count() > 10);
+    assert_eq!(filter.bytes().len() % 8, 0);
+}

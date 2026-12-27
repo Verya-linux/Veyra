@@ -39,6 +39,8 @@ pub struct ApplicationManifest {
     pub desktop: Option<Desktop>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<Update>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
     /// Unknown fields are preserved when rewriting a manifest.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -121,6 +123,20 @@ pub struct Update {
     pub policy: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub channel: Option<String>,
+}
+
+/// Resource limits enforced with cgroups v2 (`execution.md` Section 7).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Resources {
+    /// Maximum memory in bytes (`memory.max`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_max_bytes: Option<u64>,
+    /// Maximum number of processes (`pids.max`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pids_max: Option<u32>,
+    /// CPU quota as a percentage of one CPU (100 = one full core).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_max_percent: Option<u32>,
 }
 
 impl ApplicationManifest {

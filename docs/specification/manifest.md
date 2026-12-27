@@ -333,6 +333,20 @@ Free-form descriptive metadata. Known keys:
 
 An `update` object is a hint only. The effective policy is controlled by the user.
 
+### 10.4 `resources`
+
+Optional resource limits enforced with cgroups v2 (`execution.md` Section 7).
+
+| Field | Type | Description |
+|---|---|---|
+| `memory_max_bytes` | integer | Maximum memory in bytes (`memory.max`) |
+| `pids_max` | integer | Maximum number of processes (`pids.max`) |
+| `cpu_max_percent` | integer | CPU quota as a percentage of one CPU (100 = one full core) |
+
+- A limit that is absent is not enforced.
+- If cgroups v2 is unavailable, the limits **MUST NOT** be silently dropped; the
+  reduced security state **MUST** be reported.
+
 ---
 
 ## 11. Validation

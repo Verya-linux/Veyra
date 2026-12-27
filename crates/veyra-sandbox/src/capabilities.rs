@@ -130,14 +130,27 @@ pub fn inspect_host() -> CapabilityReport {
         let bubblewrap = find_in_path("bwrap");
 
         // Namespaces: check that unprivileged user namespaces are permitted.
+        // Ubuntu 24.04+ restricts them via AppArmor by default, which makes
+        // bubblewrap fail even when the sysctl is enabled.
         let userns_ok = std::fs::read_to_string("/proc/sys/kernel/unprivileged_userns_clone")
             .map(|s| s.trim() == "1")
             .unwrap_or(true);
-        let namespaces = bubblewrap && userns_ok;
+        let apparmor_restrict = std::fs::read_to_string(
+            "/proc/sys/kernel/apparmor_restrict_unprivileged_userns",
+        )
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+        let namespaces = bubblewrap && userns_ok && !apparmor_restrict;
         if namespaces {
             state.set(Mechanism::Namespaces, MechanismState::Available);
         } else if !bubblewrap {
             notes.push("bubblewrap (bwrap) not found in PATH".to_string());
+        } else if apparmor_restrict {
+            notes.push(
+                "unprivileged user namespaces are restricted by AppArmor \
+                 (kernel.apparmor_restrict_unprivileged_userns=1)"
+                    .to_string(),
+            );
         } else {
             notes.push("unprivileged user namespaces are disabled".to_string());
         }
@@ -153,26 +166,21 @@ pub fn inspect_host() -> CapabilityReport {
             notes.push("seccomp is not available".to_string());
         }
 
-        // Landlock: check the kernel ABI version file.
-        let landlock = std::path::Path::new("/sys/kernel/security/landlock").exists()
-            || std::fs::read_to_string("/proc/version")
-                .map(|v| {
-                    let lower = v.to_lowercase();
-                    lower.contains("landlock")
-                })
-                .unwrap_or(false);
+        // Landlock: probe the kernel with the landlock_create_ruleset syscall.
+        let landlock = landlock_available();
         if landlock {
             state.set(Mechanism::Landlock, MechanismState::Available);
         } else {
             notes.push("landlock is not available".to_string());
         }
 
-        // cgroups v2: check for the unified hierarchy mount.
-        let cgroups = std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists();
+        // cgroups v2: available when systemd user scopes work or a delegated
+        // cgroup directory is writable.
+        let cgroups = crate::cgroups::systemd_user_available() || cgroup_root().is_some();
         if cgroups {
             state.set(Mechanism::Cgroups, MechanismState::Available);
         } else {
-            notes.push("cgroups v2 is not available".to_string());
+            notes.push("cgroups v2 delegation is not available".to_string());
         }
 
         // Portal: check for the xdg-desktop-portal D-Bus service.
@@ -227,6 +235,84 @@ fn find_in_path(name: &str) -> bool {
         }
     }
     false
+}
+
+/// Probe Landlock with `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`.
+#[cfg(target_os = "linux")]
+fn landlock_available() -> bool {
+    const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
+    let rc = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<libc::c_void>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
+    };
+    rc > 0
+}
+
+#[cfg(not(target_os = "linux"))]
+#[allow(dead_code)]
+fn landlock_available() -> bool {
+    false
+}
+
+/// Find a writable delegated cgroup v2 directory for the current user.
+///
+/// systemd delegates `user@<uid>.service` to the user, so Veyra creates its
+/// scopes there. Falls back to the current cgroup if it is writable.
+#[cfg(target_os = "linux")]
+pub fn cgroup_root() -> Option<std::path::PathBuf> {
+    if !std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists() {
+        return None;
+    }
+    let uid = unsafe { libc::getuid() };
+    let candidates = [
+        format!("/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service"),
+        format!("/sys/fs/cgroup/user.slice/user-{uid}.slice"),
+    ];
+    for candidate in &candidates {
+        let path = std::path::Path::new(candidate);
+        if path.is_dir() && can_create_scope(path) {
+            return Some(path.to_path_buf());
+        }
+    }
+    // Fall back to the current cgroup if it is writable.
+    if let Ok(content) = std::fs::read_to_string("/proc/self/cgroup") {
+        if let Some(rest) = content.trim().strip_prefix("0::") {
+            let path = std::path::Path::new("/sys/fs/cgroup").join(rest.trim_start_matches('/'));
+            if path.is_dir() && can_create_scope(&path) {
+                return Some(path);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn cgroup_root() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Test whether a cgroup directory can host a scope with the controllers
+/// Veyra needs (memory and pids).
+#[cfg(target_os = "linux")]
+fn can_create_scope(path: &std::path::Path) -> bool {
+    let controllers = std::fs::read_to_string(path.join("cgroup.controllers")).unwrap_or_default();
+    if !controllers.split_whitespace().any(|c| c == "memory")
+        || !controllers.split_whitespace().any(|c| c == "pids")
+    {
+        return false;
+    }
+    let probe = path.join(format!(".veyra-probe-{}", std::process::id()));
+    if std::fs::create_dir(&probe).is_err() {
+        return false;
+    }
+    let ok = std::fs::write(probe.join("memory.max"), "max").is_ok()
+        && std::fs::write(probe.join("pids.max"), "max").is_ok();
+    let _ = std::fs::remove_dir(&probe);
+    ok
 }
 
 #[cfg(test)]

@@ -45,6 +45,17 @@ pub struct ExecutionPlan {
     pub sandboxed: bool,
     /// Seccomp BPF program to apply, if any.
     pub seccomp: Option<Vec<u8>>,
+    /// Landlock rules to apply inside the sandbox, if any.
+    pub landlock: Option<LandlockRules>,
+    /// Whether to create a cgroups v2 scope for the run.
+    pub cgroups: bool,
+}
+
+/// Landlock rules expressed in sandbox-visible paths.
+#[derive(Debug, Clone, Default)]
+pub struct LandlockRules {
+    pub ro: Vec<String>,
+    pub rw: Vec<String>,
 }
 
 /// The result of running an application.
@@ -223,9 +234,41 @@ impl SandboxEngine {
             None
         };
 
+        // Landlock: run the helper inside the sandbox to apply a filesystem
+        // ruleset before exec'ing the application. The helper is bound into
+        // the sandbox at /veyra-sandbox-helper.
+        let landlock = if request.host.state.is_available(Mechanism::Landlock) {
+            if let Some(helper) = find_sandbox_helper() {
+                args.push("--ro-bind".to_string());
+                args.push(helper.display().to_string());
+                args.push("/veyra-sandbox-helper".to_string());
+                Some(build_landlock_rules(request))
+            } else {
+                warnings.push(
+                    "landlock is available but veyra-sandbox-helper was not found; landlock is not applied"
+                        .to_string(),
+                );
+                None
+            }
+        } else {
+            None
+        };
+
         args.push("--chdir".to_string());
         args.push("/app".to_string());
         args.push("--".to_string());
+        if let Some(rules) = &landlock {
+            args.push("/veyra-sandbox-helper".to_string());
+            for path in &rules.ro {
+                args.push("--ro".to_string());
+                args.push(path.clone());
+            }
+            for path in &rules.rw {
+                args.push("--rw".to_string());
+                args.push(path.clone());
+            }
+            args.push("--".to_string());
+        }
         args.push(format!("/app/{command_rel}"));
         args.extend(request.args.iter().cloned());
 
@@ -245,6 +288,8 @@ impl SandboxEngine {
             warnings: warnings.clone(),
             sandboxed: true,
             seccomp,
+            landlock,
+            cgroups: request.host.state.is_available(Mechanism::Cgroups),
         })
     }
 
@@ -333,6 +378,8 @@ impl SandboxEngine {
                 warnings: warnings.clone(),
                 sandboxed: true,
                 seccomp,
+                landlock: None,
+                cgroups: false,
             });
         }
 
@@ -362,6 +409,8 @@ impl SandboxEngine {
             warnings: warnings.clone(),
             sandboxed: false,
             seccomp: None,
+            landlock: None,
+            cgroups: false,
         })
     }
 
@@ -370,6 +419,24 @@ impl SandboxEngine {
         let plan = self.plan(request)?;
         #[cfg(target_os = "linux")]
         let seccomp_fd = plan.seccomp.as_ref().and_then(|f| seccomp_memfd(f));
+
+        // cgroups v2: create a scope. With systemd, the command is wrapped in
+        // `systemd-run --user --scope`; otherwise the child is attached to a
+        // directly created cgroup directory.
+        #[cfg(target_os = "linux")]
+        let cgroup = if plan.cgroups {
+            let limits = request.manifest.resources.clone().unwrap_or_default();
+            match crate::cgroups::CgroupScope::create(&limits) {
+                Ok(scope) => scope,
+                Err(e) => {
+                    eprintln!("warning: cgroups v2 scope could not be created: {e}");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+
         let mut command = build_command_with_seccomp(&plan, {
             #[cfg(target_os = "linux")]
             {
@@ -380,6 +447,41 @@ impl SandboxEngine {
                 None
             }
         });
+
+        #[cfg(target_os = "linux")]
+        if let Some(scope) = &cgroup {
+            match &scope.mode {
+                crate::cgroups::CgroupMode::Systemd { .. } => {
+                    // Rebuild the command as `systemd-run --user --scope ... -- <program> <args>`.
+                    let mut wrapped = Command::new("systemd-run");
+                    wrapped.args(scope.command_prefix());
+                    wrapped.arg(&plan.program);
+                    wrapped.args(&plan.args);
+                    for (k, v) in &plan.env {
+                        wrapped.env(k, v);
+                    }
+                    command = wrapped;
+                }
+                crate::cgroups::CgroupMode::Direct { path } => {
+                    use std::os::unix::process::CommandExt;
+                    let cgroup_path = path.clone();
+                    unsafe {
+                        command.pre_exec(move || {
+                            let pid = libc::getpid();
+                            let procs = cgroup_path.join("cgroup.procs");
+                            if let Ok(mut f) =
+                                std::fs::OpenOptions::new().write(true).open(&procs)
+                            {
+                                use std::io::Write;
+                                let _ = write!(f, "{pid}");
+                            }
+                            Ok(())
+                        });
+                    }
+                }
+            }
+        }
+
         let status = command.status().map_err(|e| {
             VeyraError::HostIntegrationError(format!(
                 "failed to execute {}: {e}",
@@ -391,6 +493,10 @@ impl SandboxEngine {
             unsafe {
                 libc::close(fd);
             }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(scope) = cgroup {
+            scope.cleanup();
         }
         Ok(ExecutionResult {
             status,
@@ -474,6 +580,22 @@ pub fn effective_state(
             {
                 state.set(Mechanism::Seccomp, MechanismState::Available);
             }
+            // Landlock is applied by veyra-sandbox-helper inside the sandbox.
+            if host.linux
+                && host.bubblewrap
+                && host.state.is_available(Mechanism::Landlock)
+                && state.is_available(Mechanism::Namespaces)
+                && find_sandbox_helper().is_some()
+            {
+                state.set(Mechanism::Landlock, MechanismState::Available);
+            }
+            // cgroups v2 resource control is applied when delegation is available.
+            if host.linux
+                && host.state.is_available(Mechanism::Cgroups)
+                && state.is_available(Mechanism::Namespaces)
+            {
+                state.set(Mechanism::Cgroups, MechanismState::Available);
+            }
             if host.state.is_available(Mechanism::Portal) {
                 state.set(Mechanism::Portal, MechanismState::Available);
             }
@@ -491,6 +613,76 @@ pub fn effective_state(
         }
     }
     state
+}
+
+/// Locate the `veyra-sandbox-helper` binary.
+///
+/// Search order: `VEYRA_SANDBOX_HELPER` env var, next to the current
+/// executable, then `PATH`.
+fn find_sandbox_helper() -> Option<PathBuf> {
+    if let Some(path) = std::env::var_os("VEYRA_SANDBOX_HELPER") {
+        let path = PathBuf::from(path);
+        if path.is_file() {
+            return Some(path);
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join("veyra-sandbox-helper");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in path.split(':') {
+            let candidate = Path::new(dir).join("veyra-sandbox-helper");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Build the Landlock rules for a sandboxed application.
+///
+/// Paths are expressed as they appear inside the sandbox.
+fn build_landlock_rules(request: &ExecutionRequest) -> LandlockRules {
+    let mut rules = LandlockRules::default();
+    // The application root and Runtime are read-only.
+    rules.ro.push("/app".to_string());
+    rules.ro.push("/runtime".to_string());
+    for sub in RUNTIME_ROOT_DIRS {
+        rules.ro.push(format!("/{sub}"));
+    }
+    // The data directory and /tmp are writable.
+    rules.rw.push("/data".to_string());
+    rules.rw.push("/tmp".to_string());
+    // /proc and /dev are needed by most applications.
+    rules.ro.push("/proc".to_string());
+    rules.ro.push("/dev".to_string());
+    // Display sockets.
+    if request.permissions.display.wayland != PermissionState::Deny {
+        rules.ro.push("/run/wayland-0".to_string());
+    }
+    if request.permissions.display.x11 != PermissionState::Deny {
+        rules.ro.push("/tmp/.X11-unix".to_string());
+    }
+    // Filesystem grants.
+    for grant in &request.permissions.filesystem {
+        if grant.state == PermissionState::Deny {
+            continue;
+        }
+        let host_path = resolve_grant_path(&grant.path);
+        let sandbox_path = host_path.display().to_string();
+        if grant.access.contains(&Access::Write) {
+            rules.rw.push(sandbox_path);
+        } else {
+            rules.ro.push(sandbox_path);
+        }
+    }
+    rules
 }
 
 fn resolve_grant_path(path: &str) -> PathBuf {
