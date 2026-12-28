@@ -29,6 +29,7 @@ and the Rust implementation through Phase 6 are in this repository:
 - `crates/veyra-security` — permission profiles, human-readable presentation, trust evaluation
 - `crates/veyra-runner` — shared execution logic used by the CLI and GUI
 - `crates/veyra-gui` — the `veyra-manager` GUI manager (egui/eframe)
+- `crates/veyra-sdk` — developer SDK: `veyra.toml` project model, manifest generation, package build, signing, key generation
 - `crates/veyr` — the `veyr` CLI
 - `tools/veyra-build` — package builder
 - `tools/veyra-runtime-build` — Runtime bundle builder
@@ -247,7 +248,8 @@ veyra/
 │   ├── veyra-repository/  # OCI layout, TUF metadata, repository client
 │   ├── veyra-security/    # permission profiles, presentation, trust evaluation
 │   ├── veyra-runner/      # shared execution logic (CLI + GUI)
-│   └── veyra-gui/         # veyra-manager GUI manager
+│   ├── veyra-gui/         # veyra-manager GUI manager
+│   └── veyra-sdk/         # developer SDK (project model, build, signing)
 ├── tools/
 │   ├── veyra-build/       # package builder
 │   ├── veyra-runtime-build/ # runtime bundle builder
