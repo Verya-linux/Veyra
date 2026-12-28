@@ -15,7 +15,7 @@ library versions.
 
 ## Status
 
-**Phase 6 — Developer Ecosystem (in progress).** The specification set (v0.1)
+**Phase 6 — Developer Ecosystem (complete).** The specification set (v0.1)
 and the Rust implementation through Phase 6 are in this repository:
 
 - `crates/veyra-core` — shared types, hashing, identifier validation, strict JSON
@@ -272,7 +272,7 @@ veyra/
 | 3 | Runtime System (installer, resolver, versioning, shared storage, dependencies) | Done |
 | 4 | Execution Engine (Portable execution, Bubblewrap, namespaces, permissions, Wayland/X11) | Done |
 | 5 | Repository Infrastructure (OCI, TUF, differential updates, atomic deployment) | Done |
-| 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | In progress |
+| 6 | Developer Ecosystem (SDK, build tool, GUI manager, official repository) | Done |
 
 **MVP completion criteria:**
 
