@@ -44,7 +44,11 @@ and sets the corresponding environment variables. The host is inspected at
 execution time and the effective security state (S0–S4) is reported; unavailable
 mechanisms are never silently ignored. Repository distribution uses OCI Image
 Layout with TUF metadata (root, targets, snapshot, timestamp) and Ed25519
-signatures.
+signatures. Repositories also publish a per-package file manifest
+(`files/<id>/<version>.json`) with content-addressed file blobs so that
+installs and updates fetch only the content objects missing from the local
+content store; repositories without a file manifest fall back to the full
+package.
 
 ### Building
 

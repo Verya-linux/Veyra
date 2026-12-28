@@ -120,6 +120,18 @@ impl FilesIndex {
     }
 }
 
+/// Input for installing a deployment from a file manifest (differential update).
+pub struct FileManifestInstall<'a> {
+    pub id: &'a str,
+    pub version: &'a str,
+    pub kind: &'a str,
+    pub architectures: &'a [String],
+    pub package_sha256: &'a str,
+    pub manifest: &'a veyra_manifest::ApplicationManifest,
+    pub files: &'a BTreeMap<String, DeploymentFile>,
+    pub symlinks: &'a BTreeMap<String, String>,
+}
+
 /// An immutable installed deployment.
 #[derive(Debug, Clone)]
 pub struct Deployment {
@@ -306,6 +318,128 @@ impl InstalledApp {
         // Switch the current reference only after the deployment is complete.
         self.set_current(id, version)?;
         Deployment::load(&deployment_dir)
+    }
+
+    /// Install a deployment from a file manifest whose content objects are
+    /// already present in the local content store.
+    ///
+    /// This is the storage side of differential updates: the caller fetches
+    /// only the missing content objects, then hands the file index here.
+    pub fn install_from_files(&self, input: &FileManifestInstall<'_>) -> Result<Deployment> {
+        self.storage.init()?;
+        let deployment_dir = self.deployment_dir(input.id, input.version);
+
+        if deployment_dir.join("manifest.json").is_file() {
+            let existing = Deployment::load(&deployment_dir)?;
+            existing.verify(&self.store)?;
+            self.set_current(input.id, input.version)?;
+            return Ok(existing);
+        }
+
+        let deployments_dir = self.app_dir(input.id).join("deployments");
+        std::fs::create_dir_all(&deployments_dir).with_path(&deployments_dir)?;
+        let tmp_dir = deployments_dir.join(format!(
+            ".tmp-{}-{}",
+            input.version,
+            std::process::id()
+        ));
+        if tmp_dir.exists() {
+            std::fs::remove_dir_all(&tmp_dir).with_path(&tmp_dir)?;
+        }
+        std::fs::create_dir_all(&tmp_dir).with_path(&tmp_dir)?;
+
+        let result = self.materialize_from_files(&tmp_dir, input);
+        if let Err(err) = result {
+            let _ = std::fs::remove_dir_all(&tmp_dir);
+            return Err(err);
+        }
+
+        if deployment_dir.exists() {
+            std::fs::remove_dir_all(&deployment_dir).with_path(&deployment_dir)?;
+        }
+        std::fs::rename(&tmp_dir, &deployment_dir).with_path(&deployment_dir)?;
+        self.set_current(input.id, input.version)?;
+        Deployment::load(&deployment_dir)
+    }
+
+    fn materialize_from_files(&self, dir: &Path, input: &FileManifestInstall<'_>) -> Result<()> {
+        let root = dir.join("root");
+        std::fs::create_dir_all(&root).with_path(&root)?;
+
+        let mut index = FilesIndex::new();
+        for (path, entry) in input.files {
+            veyra_package::archive::validate_relative_path(path)?;
+            let data = self.store.get(&entry.sha256)?;
+            let actual = sha256_bytes(&data);
+            if actual != entry.sha256 {
+                return Err(VeyraError::ChecksumMismatch {
+                    path: path.clone(),
+                    expected: entry.sha256.clone(),
+                    actual,
+                });
+            }
+            #[cfg(unix)]
+            let mode = u32::from_str_radix(&entry.mode, 8).unwrap_or(0o644);
+            let dest = root.join(path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).with_path(parent)?;
+            }
+            std::fs::write(&dest, &data).with_path(&dest)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode))
+                    .with_path(&dest)?;
+            }
+            index.files.insert(path.clone(), entry.clone());
+        }
+        for (path, target) in input.symlinks {
+            veyra_package::archive::validate_relative_path(path)?;
+            veyra_package::archive::validate_symlink_target(path, target)?;
+            index.symlinks.insert(path.clone(), target.clone());
+            let dest = root.join(path);
+            if let Some(parent) = dest.parent() {
+                std::fs::create_dir_all(parent).with_path(parent)?;
+            }
+            #[cfg(unix)]
+            {
+                std::os::unix::fs::symlink(target, &dest).with_path(&dest)?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&dest, target).with_path(&dest)?;
+            }
+        }
+
+        let manifest = DeploymentManifest {
+            schema: "org.veyra.deployment.v1".to_string(),
+            id: input.id.to_string(),
+            version: input.version.to_string(),
+            kind: input.kind.to_string(),
+            architectures: input.architectures.to_vec(),
+            installed_at: now_rfc3339(),
+            package_sha256: input.package_sha256.to_string(),
+            layers: Vec::new(),
+            runtime: Some(DeploymentRuntime {
+                id: input.manifest.runtime.id.clone(),
+                version: input.manifest.runtime.version.clone(),
+                mode: format!("{:?}", input.manifest.runtime.mode).to_lowercase(),
+            }),
+            extra: BTreeMap::new(),
+        };
+        let manifest_json = serde_json::to_string_pretty(&manifest)
+            .map_err(|e| VeyraError::Other(format!("serialize manifest: {e}")))?;
+        std::fs::write(dir.join("manifest.json"), manifest_json)
+            .with_path(dir.join("manifest.json"))?;
+
+        let app_manifest_json = input.manifest.to_json_pretty()?;
+        std::fs::write(dir.join("application.json"), app_manifest_json)
+            .with_path(dir.join("application.json"))?;
+
+        let files_json = serde_json::to_string_pretty(&index)
+            .map_err(|e| VeyraError::Other(format!("serialize files.json: {e}")))?;
+        std::fs::write(dir.join("files.json"), files_json).with_path(dir.join("files.json"))?;
+        Ok(())
     }
 
     fn materialize(

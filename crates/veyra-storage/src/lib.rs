@@ -12,7 +12,9 @@ use serde::{Deserialize, Serialize};
 use veyra_core::error::{Result, VeyraError};
 use veyra_core::Scope;
 
-pub use store::{ContentStore, Deployment, DeploymentFile, FilesIndex, InstalledApp};
+pub use store::{
+    ContentStore, Deployment, DeploymentFile, FileManifestInstall, FilesIndex, InstalledApp,
+};
 
 /// Storage root for a scope.
 #[derive(Debug, Clone)]

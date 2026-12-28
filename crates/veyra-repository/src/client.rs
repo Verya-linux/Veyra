@@ -242,6 +242,47 @@ impl RepositoryClient {
         }
         Ok(bytes)
     }
+
+    /// Fetch and verify the per-package file manifest for differential updates.
+    ///
+    /// Returns `Ok(None)` when the repository does not publish a file manifest
+    /// for this package version (older repositories).
+    pub fn fetch_file_manifest(
+        &self,
+        metadata: &VerifiedMetadata,
+        id: &str,
+        version: &str,
+    ) -> Result<Option<crate::files::PackageFileManifest>> {
+        let target_name = format!("files/{id}/{version}.json");
+        let Some(description) = metadata.targets.signed.targets.get(&target_name) else {
+            return Ok(None);
+        };
+        let digest = description
+            .hashes
+            .get("sha256")
+            .ok_or_else(|| {
+                VeyraError::SignatureInvalid(format!(
+                    "targets entry for {target_name} has no sha256 hash"
+                ))
+            })?;
+        let bytes = self.fetcher.fetch(&format!("blobs/sha256/{digest}"))?;
+        crate::tuf::verify_target_bytes(description, &bytes)?;
+        Ok(Some(crate::files::PackageFileManifest::from_json(&bytes)?))
+    }
+
+    /// Fetch a single content blob by digest, verifying its SHA-256.
+    pub fn fetch_blob(&self, digest: &str) -> Result<Vec<u8>> {
+        let bytes = self.fetcher.fetch(&format!("blobs/sha256/{digest}"))?;
+        let actual = sha256_bytes(&bytes);
+        if actual != digest {
+            return Err(VeyraError::ChecksumMismatch {
+                path: format!("blobs/sha256/{digest}"),
+                expected: digest.to_string(),
+                actual,
+            });
+        }
+        Ok(bytes)
+    }
 }
 
 /// Result of resolving an application ID across repositories.
@@ -412,6 +453,138 @@ pub fn install_from_repository(
     let bytes = client.fetch_package(&metadata, id, version)?;
     let package = Package::from_bytes(&bytes, None)?;
     Ok((package, selected.repository.clone()))
+}
+
+/// Result of a differential install from a repository.
+#[derive(Debug, Clone)]
+pub struct DifferentialInstall {
+    pub deployment: veyra_storage::Deployment,
+    pub repository: String,
+    /// Number of content objects fetched from the repository.
+    pub fetched_blobs: usize,
+    /// Number of content objects reused from the local content store.
+    pub reused_blobs: usize,
+    /// Bytes fetched from the repository.
+    pub fetched_bytes: u64,
+    /// True when the repository had no file manifest and the full package was
+    /// installed instead.
+    pub full_package_fallback: bool,
+}
+
+/// Install or update an application from a configured repository using the
+/// per-package file manifest (differential update).
+///
+/// Only content objects missing from the local content store are fetched.
+/// When the repository does not publish a file manifest, this falls back to
+/// installing the full package.
+pub fn install_from_repository_differential(
+    store: &RepositoryConfigStore,
+    app: &veyra_storage::InstalledApp,
+    id: &str,
+    version: Option<&str>,
+) -> Result<DifferentialInstall> {
+    let configs = store.load()?.repositories;
+    if configs.is_empty() {
+        return Err(VeyraError::AppNotFound(
+            "no repositories are configured".to_string(),
+        ));
+    }
+
+    let candidates = resolve_application(&configs, id)?;
+    let selected = select_candidate(&candidates)?;
+    let config = configs
+        .iter()
+        .find(|c| c.name == selected.repository)
+        .ok_or_else(|| VeyraError::Other("selected repository disappeared".to_string()))?;
+
+    let client = RepositoryClient::new(config.clone())?;
+    let metadata = client.fetch_verified_metadata()?;
+    let version = version.unwrap_or(&selected.version);
+
+    let Some(file_manifest) = client.fetch_file_manifest(&metadata, id, version)? else {
+        // Older repository: install the full package.
+        let bytes = client.fetch_package(&metadata, id, version)?;
+        let package = Package::from_bytes(&bytes, None)?;
+        let package_sha256 = sha256_bytes(&bytes);
+        let deployment = app.install(&package, &package_sha256)?;
+        return Ok(DifferentialInstall {
+            deployment,
+            repository: selected.repository.clone(),
+            fetched_blobs: 0,
+            reused_blobs: 0,
+            fetched_bytes: bytes.len() as u64,
+            full_package_fallback: true,
+        });
+    };
+
+    // Validate the file manifest against the requested identity.
+    if file_manifest.id != id || file_manifest.version != version {
+        return Err(VeyraError::Validation(format!(
+            "file manifest identity {} {} does not match requested {id} {version}",
+            file_manifest.id, file_manifest.version
+        )));
+    }
+    file_manifest.manifest.validate()?;
+
+    // Check the revocation list against the full package digest.
+    if let Some(revocations) = client.fetch_revocations(&metadata)? {
+        if revocations.is_package_revoked(&file_manifest.package_sha256, OffsetDateTime::now_utc())
+        {
+            return Err(VeyraError::SignatureInvalid(format!(
+                "package {id} {version} is revoked"
+            )));
+        }
+    }
+
+    // Fetch only the content objects that are missing locally.
+    let mut fetched_blobs = 0usize;
+    let mut reused_blobs = 0usize;
+    let mut fetched_bytes = 0u64;
+    for digest in file_manifest.digests() {
+        if app.store.has(&digest) {
+            reused_blobs += 1;
+            continue;
+        }
+        let bytes = client.fetch_blob(&digest)?;
+        fetched_bytes += bytes.len() as u64;
+        fetched_blobs += 1;
+        app.store.put(&bytes)?;
+    }
+
+    let files: BTreeMap<String, veyra_storage::DeploymentFile> = file_manifest
+        .files
+        .iter()
+        .map(|(path, entry)| {
+            (
+                path.clone(),
+                veyra_storage::DeploymentFile {
+                    sha256: entry.sha256.clone(),
+                    mode: entry.mode.clone(),
+                    size: entry.size,
+                },
+            )
+        })
+        .collect();
+
+    let deployment = app.install_from_files(&veyra_storage::FileManifestInstall {
+        id: &file_manifest.id,
+        version: &file_manifest.version,
+        kind: &file_manifest.kind,
+        architectures: &file_manifest.architectures,
+        package_sha256: &file_manifest.package_sha256,
+        manifest: &file_manifest.manifest,
+        files: &files,
+        symlinks: &file_manifest.symlinks,
+    })?;
+
+    Ok(DifferentialInstall {
+        deployment,
+        repository: selected.repository.clone(),
+        fetched_blobs,
+        reused_blobs,
+        fetched_bytes,
+        full_package_fallback: false,
+    })
 }
 
 /// Search configured repositories for applications matching `query`.

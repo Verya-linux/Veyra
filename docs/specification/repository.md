@@ -299,6 +299,34 @@ If multiple repositories provide the same application ID, the client **MUST**
 apply the priority rules in Section 4.3: select the highest-priority verified
 candidate, or require the user to choose when priorities tie.
 
+### 7.1 Differential updates
+
+A repository **MAY** publish a per-package file manifest so that clients can
+install or update a package by fetching only content objects they do not
+already have.
+
+- The file manifest **MUST** be published as the TUF target
+  `files/<id>/<version>.json` and **MUST** be covered by targets metadata.
+- The file manifest schema identifier is `org.veyra.package-files.v1`.
+- The file manifest **MUST** list every file path with its SHA-256 digest, mode,
+  and size, and **MUST** include the application manifest, the package kind,
+  the architectures, and the SHA-256 of the full package file.
+- Each file's content **MUST** be stored as a content-addressed blob under
+  `blobs/sha256/<digest>`.
+- A client **MUST** verify the file manifest against TUF targets before using
+  it, and **MUST** verify each fetched blob against its SHA-256 digest.
+- A client **MUST** check the revocation list against the package SHA-256
+  recorded in the file manifest before installing.
+- A client **MUST** reuse content objects already present in its local content
+  store and **MUST NOT** fetch them again.
+- A client **MUST** verify the resulting deployment (`files.json` and
+  materialized files) after installation.
+- When a repository does not publish a file manifest for a package version, the
+  client **MUST** fall back to installing the full package.
+- The package signature remains the authority for package authenticity; the
+  file manifest is an optimization and **MUST NOT** be used to bypass package
+  signature verification when the full package is fetched.
+
 ---
 
 ## 8. Federation
@@ -380,3 +408,7 @@ An implementation conforms to this specification if it:
 - Per-application priority is a single integer, not a range.
 - Per-application catalog documents are full documents; delta updates are not
   defined in v0.1.
+- Differential updates use a per-package file manifest (`files/<id>/<version>.json`,
+  schema `org.veyra.package-files.v1`) with content-addressed file blobs; clients
+  fetch only missing content objects and fall back to the full package when no
+  file manifest is published.

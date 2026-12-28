@@ -11,7 +11,7 @@ use veyra_manifest::permissions::Permissions;
 use veyra_manifest::{ApplicationManifest, ExecutionMode};
 use veyra_package::{Package, PackageKind, SignatureStatus};
 use veyra_repository::{
-    add_repository, install_from_repository, refresh_repository, search_repositories,
+    add_repository, install_from_repository_differential, refresh_repository, search_repositories,
     RepositoryConfigStore,
 };
 use veyra_runtime::{RuntimeBundle, RuntimeStore};
@@ -248,21 +248,22 @@ fn cmd_install(
         return Ok(());
     }
 
-    // Install from a configured repository.
+    // Install from a configured repository using the differential path.
     let config_store = RepositoryConfigStore::new(scope);
-    let (package, repository) = install_from_repository(&config_store, target, version)?;
-    if package.descriptor.kind != PackageKind::Installable {
+    let app = InstalledApp::new(scope);
+    let result = install_from_repository_differential(&config_store, &app, target, version)?;
+    if result.deployment.manifest.kind != "installable" {
         return Err(VeyraError::KindMismatch(
             "repository package is not installable".to_string(),
         ));
     }
-    let bytes = package.to_bytes()?;
-    let package_sha256 = veyra_core::hash::sha256_bytes(&bytes);
-    let app = InstalledApp::new(scope);
-    let deployment = app.install(&package, &package_sha256)?;
     println!(
-        "installed {} {} from repository '{}'",
-        deployment.manifest.id, deployment.manifest.version, repository
+        "installed {} {} from repository '{}' ({} fetched, {} reused)",
+        result.deployment.manifest.id,
+        result.deployment.manifest.version,
+        result.repository,
+        result.fetched_blobs,
+        result.reused_blobs
     );
     Ok(())
 }
@@ -783,14 +784,15 @@ fn cmd_search(scope: Scope, query: &str) -> Result<()> {
 
 fn cmd_update(scope: Scope, id: &str) -> Result<()> {
     let config_store = RepositoryConfigStore::new(scope);
-    let (package, repository) = install_from_repository(&config_store, id, None)?;
-    let bytes = package.to_bytes()?;
-    let package_sha256 = veyra_core::hash::sha256_bytes(&bytes);
     let app = InstalledApp::new(scope);
-    let deployment = app.install(&package, &package_sha256)?;
+    let result = install_from_repository_differential(&config_store, &app, id, None)?;
     println!(
-        "updated {} to {} from repository '{}'",
-        deployment.manifest.id, deployment.manifest.version, repository
+        "updated {} to {} from repository '{}' ({} fetched, {} reused)",
+        result.deployment.manifest.id,
+        result.deployment.manifest.version,
+        result.repository,
+        result.fetched_blobs,
+        result.reused_blobs
     );
     Ok(())
 }
@@ -804,14 +806,15 @@ fn cmd_upgrade(scope: Scope) -> Result<()> {
     }
     let config_store = RepositoryConfigStore::new(scope);
     for installed in apps {
-        match install_from_repository(&config_store, &installed.id, None) {
-            Ok((package, repository)) => {
-                let bytes = package.to_bytes()?;
-                let package_sha256 = veyra_core::hash::sha256_bytes(&bytes);
-                let deployment = app.install(&package, &package_sha256)?;
+        match install_from_repository_differential(&config_store, &app, &installed.id, None) {
+            Ok(result) => {
                 println!(
-                    "updated {} to {} from repository '{}'",
-                    deployment.manifest.id, deployment.manifest.version, repository
+                    "updated {} to {} from repository '{}' ({} fetched, {} reused)",
+                    result.deployment.manifest.id,
+                    result.deployment.manifest.version,
+                    result.repository,
+                    result.fetched_blobs,
+                    result.reused_blobs
                 );
             }
             Err(err) => {

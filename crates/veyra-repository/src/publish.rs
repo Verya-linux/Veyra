@@ -150,6 +150,33 @@ impl RepositoryBuilder {
                 },
             );
 
+            // Differential update support: publish a per-package file manifest
+            // and store each file's content as a content-addressed blob.
+            if let Ok(parsed) = Package::from_bytes(&pkg.bytes, None) {
+                if let Ok(content) = parsed.extract_layers() {
+                    let file_manifest = crate::files::PackageFileManifest::from_package(
+                        &parsed,
+                        &content,
+                        &digest,
+                    );
+                    for file in content.files.values() {
+                        store.put_blob(file)?;
+                    }
+                    let manifest_json = file_manifest.to_json_pretty()?;
+                    let manifest_digest = store.put_blob(manifest_json.as_bytes())?;
+                    let manifest_target = format!("files/{}/{}.json", pkg.id, pkg.version);
+                    let mut manifest_hashes = BTreeMap::new();
+                    manifest_hashes.insert("sha256".to_string(), manifest_digest);
+                    targets.insert(
+                        manifest_target,
+                        TargetDescription {
+                            length: manifest_json.len() as u64,
+                            hashes: manifest_hashes,
+                        },
+                    );
+                }
+            }
+
             // Add an OCI descriptor for the package.
             let mut annotations = BTreeMap::new();
             annotations.insert("org.veyra.id".to_string(), pkg.id.clone());
