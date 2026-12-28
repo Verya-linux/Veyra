@@ -17,7 +17,6 @@ walkdir.workspace = true
 veyra-core = { path = "../veyra-core" }
 veyra-manifest = { path = "../veyra-manifest" }
 veyra-package = { path = "../veyra-package" }
-veyra-runtime = { path = "../veyra-runtime" }
 
 [dev-dependencies]
 tempfile.workspace = true
