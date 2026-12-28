@@ -8,6 +8,41 @@ use std::path::{Path, PathBuf};
 
 use veyra_manifest::permissions::{PermissionState, Permissions};
 
+/// D-Bus proxy configuration for name-level filtering.
+///
+/// When `xdg-dbus-proxy` is available, the sandbox receives a filtered proxy
+/// socket instead of the raw session bus socket. Only the declared names are
+/// reachable through the proxy (`--talk=<name>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DbusProxySpec {
+    /// Real session bus address (host side).
+    pub address: String,
+    /// Host path of the proxy socket that is bound into the sandbox.
+    pub socket_path: PathBuf,
+    /// Sandbox path of the proxy socket.
+    pub sandbox_path: String,
+    /// D-Bus names the application may talk to.
+    pub allowed_names: Vec<String>,
+}
+
+impl DbusProxySpec {
+    /// Arguments for `xdg-dbus-proxy`, excluding the program name.
+    ///
+    /// `xdg-dbus-proxy` expects `ADDRESS PATH` first, then proxy options such
+    /// as `--filter` and `--talk=<name>`.
+    pub fn command_args(&self) -> Vec<String> {
+        let mut args = vec![
+            self.address.clone(),
+            self.socket_path.display().to_string(),
+            "--filter".to_string(),
+        ];
+        for name in &self.allowed_names {
+            args.push(format!("--talk={name}"));
+        }
+        args
+    }
+}
+
 /// Host paths and environment variables to expose inside the sandbox.
 #[derive(Debug, Clone, Default)]
 pub struct HostIntegration {
@@ -17,6 +52,8 @@ pub struct HostIntegration {
     pub env: Vec<(String, String)>,
     /// Human-readable notes about unavailable host features.
     pub warnings: Vec<String>,
+    /// D-Bus proxy to start before execution, if name-level filtering applies.
+    pub dbus_proxy: Option<DbusProxySpec>,
 }
 
 impl HostIntegration {
@@ -97,8 +134,10 @@ impl HostIntegration {
         }
 
         // D-Bus: expose the session bus only when the application declares
-        // D-Bus names. The bus address is passed through; name-level scoping
-        // is enforced by the portal/proxy layer.
+        // D-Bus names. When `xdg-dbus-proxy` is available, the sandbox gets a
+        // filtered proxy socket that only allows the declared names
+        // (`--talk=<name>`). Without the proxy, the raw bus socket is bound and
+        // a warning states that name-level filtering is unavailable.
         let dbus_names = perms
             .ipc
             .as_ref()
@@ -108,12 +147,42 @@ impl HostIntegration {
             if let Ok(address) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
                 if let Some(path) = dbus_socket_path(&address) {
                     if path.exists() {
-                        out.binds
-                            .push((path, "/run/dbus/system_bus_socket".to_string(), false));
-                        out.env.push((
-                            "DBUS_SESSION_BUS_ADDRESS".to_string(),
-                            "unix:path=/run/dbus/system_bus_socket".to_string(),
-                        ));
+                        if let Some(proxy_bin) = find_dbus_proxy() {
+                            let socket_path = dbus_proxy_socket_path();
+                            let mut allowed_names = dbus_names.clone();
+                            // The bus driver itself is always needed for name
+                            // resolution and match rules.
+                            if !allowed_names.iter().any(|n| n == "org.freedesktop.DBus") {
+                                allowed_names.push("org.freedesktop.DBus".to_string());
+                            }
+                            out.dbus_proxy = Some(DbusProxySpec {
+                                address: address.clone(),
+                                socket_path: socket_path.clone(),
+                                sandbox_path: "/run/dbus/system_bus_socket".to_string(),
+                                allowed_names,
+                            });
+                            out.binds.push((
+                                socket_path,
+                                "/run/dbus/system_bus_socket".to_string(),
+                                false,
+                            ));
+                            out.env.push((
+                                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+                                "unix:path=/run/dbus/system_bus_socket".to_string(),
+                            ));
+                            let _ = proxy_bin;
+                        } else {
+                            out.binds
+                                .push((path, "/run/dbus/system_bus_socket".to_string(), false));
+                            out.env.push((
+                                "DBUS_SESSION_BUS_ADDRESS".to_string(),
+                                "unix:path=/run/dbus/system_bus_socket".to_string(),
+                            ));
+                            out.warnings.push(
+                                "xdg-dbus-proxy not found; D-Bus name-level filtering is unavailable and the session bus is exposed"
+                                    .to_string(),
+                            );
+                        }
                     } else {
                         out.warnings
                             .push("D-Bus session socket not found".to_string());
@@ -185,6 +254,27 @@ fn dbus_socket_path(address: &str) -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Locate `xdg-dbus-proxy` in PATH.
+fn find_dbus_proxy() -> Option<PathBuf> {
+    if let Ok(path) = std::env::var("PATH") {
+        for dir in path.split(':') {
+            let candidate = Path::new(dir).join("xdg-dbus-proxy");
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    None
+}
+
+/// Host path of the proxy socket created for a sandboxed run.
+fn dbus_proxy_socket_path() -> PathBuf {
+    let base = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    base.join(format!("veyra-dbus-proxy-{}.sock", std::process::id()))
 }
 
 /// Returns true if xdg-desktop-portal appears to be installed.
@@ -267,6 +357,26 @@ mod tests {
                     .iter()
                     .any(|w| w.contains("pipewire") || w.contains("XDG_RUNTIME_DIR"))
         );
+    }
+
+    #[test]
+    fn dbus_proxy_command_args_include_talk_rules() {
+        let spec = DbusProxySpec {
+            address: "unix:path=/run/user/1000/bus".to_string(),
+            socket_path: PathBuf::from("/run/user/1000/veyra-dbus-proxy-1.sock"),
+            sandbox_path: "/run/dbus/system_bus_socket".to_string(),
+            allowed_names: vec![
+                "org.freedesktop.portal.Desktop".to_string(),
+                "org.freedesktop.DBus".to_string(),
+            ],
+        };
+        let args = spec.command_args();
+        assert_eq!(args[0], "unix:path=/run/user/1000/bus");
+        assert_eq!(args[1], "/run/user/1000/veyra-dbus-proxy-1.sock");
+        assert_eq!(args[2], "--filter");
+        assert!(args.contains(&"--talk=org.freedesktop.portal.Desktop".to_string()));
+        assert!(args.contains(&"--talk=org.freedesktop.DBus".to_string()));
+        assert_eq!(args.len(), 5);
     }
 
     #[test]

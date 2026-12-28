@@ -256,6 +256,12 @@ directory unless granted.
 
 - D-Bus access **MUST** be scoped to the names the application declares.
 - The session bus **MUST NOT** be exposed wholesale.
+- When `xdg-dbus-proxy` is available, Veyra **MUST** start a filtered proxy
+  (`--filter`, `--talk=<name>` for each declared name plus
+  `org.freedesktop.DBus`) and bind only the proxy socket into the sandbox.
+- When `xdg-dbus-proxy` is unavailable, Veyra **MUST** report a warning that
+  name-level filtering is unavailable; it **MUST NOT** silently expose the
+  session bus as if it were filtered.
 
 ### 4.4 Audio
 
@@ -365,3 +371,6 @@ An implementation conforms to this specification if it:
   name; they declare mechanisms explicitly and cannot reference built-in profiles.
 - The GPU compatibility cache is keyed by host driver version, kernel release,
   and the Runtime's `host_requirements` digest.
+- D-Bus name-level scoping is implemented with `xdg-dbus-proxy` (`--filter`
+  with `--talk=<name>` rules); the raw session bus socket is never bound when
+  the proxy is available.

@@ -49,6 +49,8 @@ pub struct ExecutionPlan {
     pub landlock: Option<LandlockRules>,
     /// Whether to create a cgroups v2 scope for the run.
     pub cgroups: bool,
+    /// D-Bus proxy to start before execution, if name-level filtering applies.
+    pub dbus_proxy: Option<crate::host::DbusProxySpec>,
 }
 
 /// Landlock rules expressed in sandbox-visible paths.
@@ -282,6 +284,7 @@ impl SandboxEngine {
             seccomp,
             landlock,
             cgroups: request.host.state.is_available(Mechanism::Cgroups),
+            dbus_proxy: host_integration.dbus_proxy.clone(),
         })
     }
 
@@ -372,6 +375,7 @@ impl SandboxEngine {
                 seccomp,
                 landlock: None,
                 cgroups: false,
+                dbus_proxy: None,
             });
         }
 
@@ -403,6 +407,7 @@ impl SandboxEngine {
             seccomp: None,
             landlock: None,
             cgroups: false,
+            dbus_proxy: None,
         })
     }
 
@@ -411,6 +416,20 @@ impl SandboxEngine {
         let plan = self.plan(request)?;
         #[cfg(target_os = "linux")]
         let seccomp_fd = plan.seccomp.as_ref().and_then(|f| seccomp_memfd(f));
+
+        // D-Bus name-level filtering: start xdg-dbus-proxy before the sandbox
+        // so the proxy socket exists when bubblewrap binds it.
+        #[cfg(target_os = "linux")]
+        let _dbus_proxy = match &plan.dbus_proxy {
+            Some(spec) => match DbusProxyGuard::start(spec) {
+                Ok(guard) => Some(guard),
+                Err(e) => {
+                    eprintln!("warning: xdg-dbus-proxy could not be started: {e}");
+                    None
+                }
+            },
+            None => None,
+        };
 
         // cgroups v2: create a scope. With systemd, the command is wrapped in
         // `systemd-run --user --scope`; otherwise the child is attached to a
@@ -528,6 +547,59 @@ pub fn build_command_with_seccomp(plan: &ExecutionPlan, seccomp_fd: Option<i32>)
     }
     let _ = seccomp_fd;
     command
+}
+
+/// Runs `xdg-dbus-proxy` for the duration of a sandboxed execution.
+#[cfg(target_os = "linux")]
+struct DbusProxyGuard {
+    child: std::process::Child,
+    socket_path: PathBuf,
+}
+
+#[cfg(target_os = "linux")]
+impl DbusProxyGuard {
+    fn start(spec: &crate::host::DbusProxySpec) -> Result<Self> {
+        if spec.socket_path.exists() {
+            let _ = std::fs::remove_file(&spec.socket_path);
+        }
+        let child = Command::new("xdg-dbus-proxy")
+            .args(spec.command_args())
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|e| {
+                VeyraError::HostIntegrationError(format!("failed to start xdg-dbus-proxy: {e}"))
+            })?;
+        let mut guard = DbusProxyGuard {
+            child,
+            socket_path: spec.socket_path.clone(),
+        };
+        // Wait briefly for the proxy socket to appear.
+        for _ in 0..100 {
+            if guard.socket_path.exists() {
+                return Ok(guard);
+            }
+            if let Ok(Some(status)) = guard.child.try_wait() {
+                return Err(VeyraError::HostIntegrationError(format!(
+                    "xdg-dbus-proxy exited early with {status}"
+                )));
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        Err(VeyraError::HostIntegrationError(
+            "xdg-dbus-proxy did not create its socket".to_string(),
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for DbusProxyGuard {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let _ = std::fs::remove_file(&self.socket_path);
+    }
 }
 
 /// Create a memfd containing the seccomp filter and return its raw fd.
