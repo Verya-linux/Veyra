@@ -10,6 +10,8 @@ members = [
     "crates/veyra-sandbox-helper",
     "crates/veyra-repository",
     "crates/veyra-security",
+    "crates/veyra-runner",
+    "crates/veyra-gui",
     "crates/veyr",
     "tests/integration",
     "tools/veyra-build",

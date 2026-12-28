@@ -27,6 +27,8 @@ and the Rust implementation through Phase 6 are in this repository:
 - `crates/veyra-sandbox-helper` — Landlock ruleset helper executed inside the sandbox
 - `crates/veyra-repository` — OCI Image Layout, TUF metadata, repository client
 - `crates/veyra-security` — permission profiles, human-readable presentation, trust evaluation
+- `crates/veyra-runner` — shared execution logic used by the CLI and GUI
+- `crates/veyra-gui` — the `veyra-manager` GUI manager (egui/eframe)
 - `crates/veyr` — the `veyr` CLI
 - `tools/veyra-build` — package builder
 - `tools/veyra-runtime-build` — Runtime bundle builder
@@ -114,6 +116,16 @@ veyr repo add https://veyra-repo.studio-nosa.live --yes
 veyr search editor
 veyr install org.example.Editor
 ```
+
+GUI manager:
+
+```
+cargo run -p veyra-gui
+```
+
+`veyra-manager` provides tabs for installed applications (run, verify, rollback,
+remove, permission editing), Runtimes, repositories (add/remove/refresh, search,
+install), and host security state.
 
 Inspect a package or repository:
 
@@ -233,7 +245,9 @@ veyra/
 │   ├── veyra-sandbox/     # host capabilities, security state, execution engine
 │   ├── veyra-sandbox-helper/ # Landlock ruleset helper
 │   ├── veyra-repository/  # OCI layout, TUF metadata, repository client
-│   └── veyra-security/    # permission profiles, presentation, trust evaluation
+│   ├── veyra-security/    # permission profiles, presentation, trust evaluation
+│   ├── veyra-runner/      # shared execution logic (CLI + GUI)
+│   └── veyra-gui/         # veyra-manager GUI manager
 ├── tools/
 │   ├── veyra-build/       # package builder
 │   ├── veyra-runtime-build/ # runtime bundle builder

@@ -277,6 +277,71 @@ impl Permissions {
             .collect();
         out
     }
+
+    /// Set a single permission state by its identifier, for example
+    /// `network.internet` or `devices.gpu`.
+    ///
+    /// Returns an error for unknown identifiers.
+    pub fn set_state(&mut self, permission: &str, state: PermissionState) -> Result<()> {
+        match permission {
+            "network.internet" => self.network.internet = state,
+            "network.local_network" => self.network.local_network = state,
+            "display.wayland" => self.display.wayland = state,
+            "display.x11" => self.display.x11 = state,
+            "devices.camera" => self.devices.camera = state,
+            "devices.usb" => self.devices.usb = state,
+            "devices.gpu" => self.devices.gpu = state,
+            "audio.playback" => {
+                self.audio.get_or_insert_with(Default::default).playback = state;
+            }
+            "audio.recording" => {
+                self.audio.get_or_insert_with(Default::default).recording = state;
+            }
+            "process.limited_process" => {
+                self.process
+                    .get_or_insert_with(Default::default)
+                    .limited_process = state;
+            }
+            other => {
+                return Err(VeyraError::Validation(format!(
+                    "unknown permission '{other}'"
+                )))
+            }
+        }
+        Ok(())
+    }
+
+    /// Return the current state of a single permission identifier.
+    pub fn state(&self, permission: &str) -> Option<PermissionState> {
+        match permission {
+            "network.internet" => Some(self.network.internet),
+            "network.local_network" => Some(self.network.local_network),
+            "display.wayland" => Some(self.display.wayland),
+            "display.x11" => Some(self.display.x11),
+            "devices.camera" => Some(self.devices.camera),
+            "devices.usb" => Some(self.devices.usb),
+            "devices.gpu" => Some(self.devices.gpu),
+            "audio.playback" => Some(
+                self.audio
+                    .as_ref()
+                    .map(|a| a.playback)
+                    .unwrap_or(PermissionState::Deny),
+            ),
+            "audio.recording" => Some(
+                self.audio
+                    .as_ref()
+                    .map(|a| a.recording)
+                    .unwrap_or(PermissionState::Deny),
+            ),
+            "process.limited_process" => Some(
+                self.process
+                    .as_ref()
+                    .map(|p| p.limited_process)
+                    .unwrap_or(PermissionState::Deny),
+            ),
+            _ => None,
+        }
+    }
 }
 
 fn check_narrow(
@@ -374,6 +439,26 @@ mod tests {
         assert!(validate_path("~/**").is_err());
         assert!(validate_path("xdg:unknown").is_err());
         assert!(validate_path("/a/**/b").is_err());
+    }
+
+    #[test]
+    fn set_state_and_state_roundtrip() {
+        let mut perms = Permissions {
+            schema: None,
+            network: Default::default(),
+            filesystem: Vec::new(),
+            display: Default::default(),
+            audio: None,
+            devices: Default::default(),
+            ipc: None,
+            process: None,
+        };
+        perms.set_state("network.internet", PermissionState::Allow).unwrap();
+        assert_eq!(perms.state("network.internet"), Some(PermissionState::Allow));
+        perms.set_state("audio.recording", PermissionState::Ask).unwrap();
+        assert_eq!(perms.state("audio.recording"), Some(PermissionState::Ask));
+        assert!(perms.set_state("unknown.permission", PermissionState::Allow).is_err());
+        assert_eq!(perms.state("unknown.permission"), None);
     }
 
     #[test]

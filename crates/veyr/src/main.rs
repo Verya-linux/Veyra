@@ -7,17 +7,14 @@ use clap::{Parser, Subcommand};
 use veyra_core::error::{Result, VeyraError};
 use veyra_core::hash::sha256_file;
 use veyra_core::Scope;
-use veyra_manifest::permissions::Permissions;
-use veyra_manifest::{ApplicationManifest, ExecutionMode};
+use veyra_manifest::ApplicationManifest;
 use veyra_package::{Package, PackageKind, SignatureStatus};
 use veyra_repository::{
     add_repository, install_from_repository_differential, refresh_repository, search_repositories,
     RepositoryConfigStore,
 };
 use veyra_runtime::{RuntimeBundle, RuntimeStore};
-use veyra_sandbox::{
-    inspect_host, parse_profile, ExecutionRequest, PortableProfile, SandboxEngine, SecurityState,
-};
+use veyra_sandbox::{inspect_host, parse_profile, PortableProfile, SecurityState};
 use veyra_storage::InstalledApp;
 
 #[derive(Parser)]
@@ -283,184 +280,39 @@ fn cmd_run(
     entrypoint: Option<&str>,
     args: &[String],
 ) -> Result<()> {
-    let host = inspect_host();
     let path = Path::new(target);
-
-    let (app_root, data_dir, manifest, permissions, temp_guard) = if path.is_file() {
-        // Portable execution of a .vapp file.
-        let package = Package::open(path)?;
-        let content = package.extract_layers()?;
-        let temp = tempfile::tempdir().map_err(|e| VeyraError::Other(e.to_string()))?;
-        for (rel, data) in &content.files {
-            let dest = temp.path().join(rel);
-            if let Some(parent) = dest.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| VeyraError::Other(e.to_string()))?;
-            }
-            std::fs::write(&dest, data).map_err(|e| VeyraError::Other(e.to_string()))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let mode = content.modes.get(rel).copied().unwrap_or(0o644);
-                std::fs::set_permissions(&dest, std::fs::Permissions::from_mode(mode))
-                    .map_err(|e| VeyraError::Other(e.to_string()))?;
-            }
-        }
-        let data_dir = temp.path().join(".veyra-data");
-        std::fs::create_dir_all(&data_dir).map_err(|e| VeyraError::Other(e.to_string()))?;
-        let permissions = package.manifest.permissions.clone().unwrap_or_else(default_permissions);
-        (
-            temp.path().to_path_buf(),
-            data_dir,
-            package.manifest.clone(),
-            permissions,
-            Some(temp),
-        )
-    } else {
-        let app = InstalledApp::new(scope);
-        let deployment = app.current_deployment(target)?;
-        let manifest_path = deployment.dir.join("application.json");
-        let manifest_bytes = std::fs::read(&manifest_path).map_err(|e| VeyraError::Io {
-            path: manifest_path.clone(),
-            source: e,
-        })?;
-        let manifest = ApplicationManifest::from_json(&manifest_bytes)?;
-        let data_dir = scope
-            .root()
-            .join("state")
-            .join("data")
-            .join(&manifest.id);
-        std::fs::create_dir_all(&data_dir).map_err(|e| VeyraError::Io {
-            path: data_dir.clone(),
-            source: e,
-        })?;
-        let permissions = manifest.permissions.clone().unwrap_or_else(default_permissions);
-        (
-            deployment.root(),
-            data_dir,
-            manifest,
-            permissions,
-            None,
-        )
-    };
-
-    let ep = manifest.select_entrypoint(entrypoint)?;
-    let mut effective_args = ep.arguments.clone().unwrap_or_default();
-    effective_args.extend(args.iter().cloned());
-
-    let execution_mode = match mode {
-        Some("sandbox") => ExecutionMode::Sandbox,
-        Some("portable") => ExecutionMode::Portable,
-        Some(other) => {
-            return Err(VeyraError::ModeUnsupported(format!(
-                "unknown execution mode '{other}'; expected sandbox or portable"
-            )))
-        }
-        None => manifest.execution.default,
-    };
-
-    let portable_profile = match isolate {
-        Some(name) => {
-            let profile = parse_profile(name)?;
-            match profile {
+    let options = veyra_runner::RunOptions {
+        mode: match mode {
+            Some(name) => Some(veyra_runner::parse_mode(name)?),
+            None => None,
+        },
+        portable_profile: match isolate {
+            Some(name) => match parse_profile(name)? {
                 veyra_sandbox::IsolationProfile::Builtin(p) => p,
                 veyra_sandbox::IsolationProfile::Repository { .. } => PortableProfile::None,
-            }
-        }
-        None => PortableProfile::None,
+            },
+            None => PortableProfile::None,
+        },
+        entrypoint: entrypoint.map(|s| s.to_string()),
+        args: args.to_vec(),
     };
 
-    let request = ExecutionRequest {
-        app_root,
-        data_dir,
-        manifest: manifest.clone(),
-        permissions,
-        mode: execution_mode,
-        portable_profile,
-        runtime_modules: resolve_runtime_modules(scope, &manifest)?,
-        args: effective_args,
-        host,
+    let planned = if path.is_file() {
+        veyra_runner::plan_package_file(path, &options)?
+    } else {
+        veyra_runner::plan_installed(scope, target, &options)?
     };
 
-    let engine = SandboxEngine::new();
-    let plan = engine.plan(&request)?;
-    print_security_state(&plan.security_state);
-    for warning in &plan.warnings {
+    print_security_state(&planned.plan.security_state);
+    for warning in &planned.plan.warnings {
         eprintln!("warning: {warning}");
     }
 
-    let result = engine.execute(&request)?;
-    drop(temp_guard);
+    let result = veyra_runner::execute(&planned)?;
     if !result.status.success() {
         std::process::exit(result.status.code().unwrap_or(1));
     }
     Ok(())
-}
-
-fn default_permissions() -> Permissions {
-    Permissions {
-        schema: None,
-        network: Default::default(),
-        filesystem: Vec::new(),
-        display: Default::default(),
-        audio: None,
-        devices: Default::default(),
-        ipc: None,
-        process: None,
-    }
-}
-
-/// Resolve the Runtime required by a manifest and return the module
-/// directories to expose to the application.
-///
-/// Bundled Runtimes are not resolved here; they are part of the package
-/// content and are handled by the execution engine.
-fn resolve_runtime_modules(
-    scope: Scope,
-    manifest: &ApplicationManifest,
-) -> Result<Vec<PathBuf>> {
-    if manifest.runtime.mode == veyra_manifest::RuntimeMode::Bundled {
-        return Ok(Vec::new());
-    }
-    let store = RuntimeStore::new(scope);
-    // A Runtime always provides its `base` module; applications that do not
-    // list modules still need the base userland.
-    let mut modules = manifest.runtime.modules.clone().unwrap_or_default();
-    if modules.is_empty() {
-        modules.push("base".to_string());
-    }
-    let resolution = store.resolve(
-        &manifest.runtime.id,
-        &manifest.runtime.version,
-        &modules,
-    )?;
-
-    // Check host GPU driver compatibility against the Runtime's declared
-    // requirements (`execution.md` Section 4.2).
-    if let Some(requirements) = &resolution.descriptor.host_requirements {
-        let host_gpu = veyra_runtime::gpu::inspect_host();
-        let cache = veyra_runtime::GpuCache::new(scope.state_dir());
-        let key = veyra_runtime::gpu::cache_key(&host_gpu, &resolution.descriptor);
-        let compatibility = cache.get(&key).unwrap_or_else(|| {
-            let result = veyra_runtime::gpu::check(requirements, &host_gpu);
-            let _ = cache.put(&key, &result);
-            result
-        });
-        if !compatibility.compatible {
-            for diagnostic in &compatibility.diagnostics {
-                eprintln!("warning: GPU compatibility: {diagnostic}");
-            }
-        }
-    }
-
-    let mut dirs = Vec::new();
-    for module in &resolution.modules {
-        dirs.push(store.module_dir(
-            &resolution.runtime,
-            &resolution.descriptor.version,
-            module,
-        ));
-    }
-    Ok(dirs)
 }
 
 fn print_security_state(state: &SecurityState) {
@@ -831,7 +683,7 @@ fn cmd_permission(scope: Scope, command: PermissionCommands) -> Result<()> {
             let path = Path::new(&target);
             let perms = if path.is_file() {
                 let package = Package::open(path)?;
-                package.manifest.permissions.clone().unwrap_or_else(default_permissions)
+                package.manifest.permissions.clone().unwrap_or_else(veyra_runner::default_permissions)
             } else {
                 let app = InstalledApp::new(scope);
                 let deployment = app.current_deployment(&target)?;
@@ -841,7 +693,7 @@ fn cmd_permission(scope: Scope, command: PermissionCommands) -> Result<()> {
                     source: e,
                 })?;
                 let manifest = ApplicationManifest::from_json(&manifest_bytes)?;
-                manifest.permissions.clone().unwrap_or_else(default_permissions)
+                manifest.permissions.clone().unwrap_or_else(veyra_runner::default_permissions)
             };
             for line in veyra_security::describe_permissions(&perms) {
                 println!("{:<10} {} [{}]", line.state, line.description, line.id);
@@ -871,8 +723,8 @@ fn cmd_permission(scope: Scope, command: PermissionCommands) -> Result<()> {
                 source: e,
             })?;
             let mut manifest = ApplicationManifest::from_json(&manifest_bytes)?;
-            let perms = manifest.permissions.get_or_insert_with(default_permissions);
-            apply_permission_state(perms, &permission, new_state)?;
+            let perms = manifest.permissions.get_or_insert_with(veyra_runner::default_permissions);
+            perms.set_state(&permission, new_state)?;
             let json = manifest.to_json_pretty()?;
             std::fs::write(&manifest_path, json).map_err(|e| VeyraError::Io {
                 path: manifest_path.clone(),
@@ -905,40 +757,4 @@ fn cmd_permission(scope: Scope, command: PermissionCommands) -> Result<()> {
             Ok(())
         }
     }
-}
-
-fn apply_permission_state(
-    perms: &mut Permissions,
-    permission: &str,
-    state: veyra_manifest::permissions::PermissionState,
-) -> Result<()> {
-    use veyra_manifest::permissions::PermissionState;
-    match permission {
-        "network.internet" => perms.network.internet = state,
-        "network.local_network" => perms.network.local_network = state,
-        "display.wayland" => perms.display.wayland = state,
-        "display.x11" => perms.display.x11 = state,
-        "devices.camera" => perms.devices.camera = state,
-        "devices.usb" => perms.devices.usb = state,
-        "devices.gpu" => perms.devices.gpu = state,
-        "audio.playback" => {
-            perms.audio.get_or_insert_with(Default::default).playback = state;
-        }
-        "audio.recording" => {
-            perms.audio.get_or_insert_with(Default::default).recording = state;
-        }
-        "process.limited_process" => {
-            perms
-                .process
-                .get_or_insert_with(Default::default)
-                .limited_process = state;
-        }
-        other => {
-            return Err(VeyraError::Validation(format!(
-                "unknown permission '{other}'"
-            )))
-        }
-    }
-    let _ = PermissionState::Deny;
-    Ok(())
 }

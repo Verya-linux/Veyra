@@ -24,3 +24,4 @@ tempfile.workspace = true
 veyra-sandbox = { path = "../veyra-sandbox" }
 veyra-repository = { path = "../veyra-repository" }
 veyra-security = { path = "../veyra-security" }
+veyra-runner = { path = "../veyra-runner" }
